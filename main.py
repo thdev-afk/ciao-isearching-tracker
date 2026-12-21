@@ -1014,7 +1014,7 @@ class CiaoTrackerApp(App):
             source_label = {"gps": "Phone GPS", "manual": "Manual test location",
                             "no_fix": "No fresh GPS fix"}.get(row.get("source"), "Location source unknown")
             accuracy = f"±{row['accuracy_m']:.0f} m" if row.get("accuracy_m") is not None else "accuracy unavailable"
-            card = Panel(orientation="vertical", size_hint_y=None, height=dp(96), fill=PANEL)
+            card = Panel(orientation="vertical", size_hint_y=None, height=dp(114), fill=PANEL)
             card.add_widget(ui_label(f"{row['tracker_name']}  •  {row['seen_at']}", size=sp(10), bold=True, height=dp(25)))
             card.add_widget(ui_label(f"{coords}  •  {signal}", size=sp(9), color=MUTED, height=dp(22)))
             card.add_widget(ui_label(f"{source_label}  •  {accuracy}", size=sp(9), color=MUTED, height=dp(22)))
@@ -1061,7 +1061,7 @@ class CiaoTrackerApp(App):
         battery.add_widget(RoundedButton("SAVE BATTERY SETTINGS", self._save_battery_settings, tone="primary", height=dp(38), font_size=sp(10)))
         layout.add_widget(battery)
 
-        gps_panel = Panel(orientation="vertical", size_hint_y=None, height=dp(348), fill=PANEL)
+        gps_panel = Panel(orientation="vertical", size_hint_y=None, height=dp(396), fill=PANEL)
         gps_panel.add_widget(ui_label("LOCATION SETTINGS", size=sp(14), bold=True, height=dp(27)))
         self.gps_status_label = ui_label(self.gps_status, size=sp(10), color=MUTED, height=dp(21))
         gps_panel.add_widget(self.gps_status_label)
@@ -1188,7 +1188,7 @@ class CiaoTrackerApp(App):
             reads.add_widget(ui_label(f"{row['tracker_name']}  /  {row['characteristic_uuid']}\n{row['payload_hex']}", size=sp(9), color=TEXT, height=dp(42)))
         layout.add_widget(reads)
 
-        updater = Panel(orientation="vertical", size_hint_y=None, height=dp(176), fill=PANEL_ALT)
+        updater = Panel(orientation="vertical", size_hint_y=None, height=dp(200), fill=PANEL_ALT)
         updater.add_widget(ui_label("APP UPDATES", size=sp(13), bold=True, height=dp(25)))
         self.update_status_label = ui_label(
             self._update_status_text,
