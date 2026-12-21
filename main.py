@@ -1061,7 +1061,7 @@ class CiaoTrackerApp(App):
         battery.add_widget(RoundedButton("SAVE BATTERY SETTINGS", self._save_battery_settings, tone="primary", height=dp(38), font_size=sp(10)))
         layout.add_widget(battery)
 
-        gps_panel = Panel(orientation="vertical", size_hint_y=None, height=dp(300), fill=PANEL)
+        gps_panel = Panel(orientation="vertical", size_hint_y=None, height=dp(348), fill=PANEL)
         gps_panel.add_widget(ui_label("LOCATION SETTINGS", size=sp(14), bold=True, height=dp(27)))
         self.gps_status_label = ui_label(self.gps_status, size=sp(10), color=MUTED, height=dp(21))
         gps_panel.add_widget(self.gps_status_label)
@@ -1088,12 +1088,20 @@ class CiaoTrackerApp(App):
         coords.add_widget(self.lon_input)
         gps_panel.add_widget(coords)
         gps_panel.add_widget(RoundedButton("SAVE TEST COORDINATE", self._save_manual_location, tone="primary", height=dp(38), font_size=sp(10)))
+        accuracy_row = GridLayout(cols=2, size_hint_y=None, height=dp(38), spacing=dp(8))
+        accuracy_row.add_widget(ui_label("Ignore fixes worse than (m)", size=sp(9), color=MUTED, height=dp(38)))
+        self.max_accuracy_input = self._styled_input(
+            self.db.setting("location_max_accuracy_m", "200"), "200"
+        )
+        self.max_accuracy_input.input_filter = "int"
+        accuracy_row.add_widget(self.max_accuracy_input)
+        gps_panel.add_widget(accuracy_row)
         layout.add_widget(gps_panel)
 
         prefs = Panel(orientation="vertical", size_hint_y=None, height=dp(242), fill=PANEL)
         prefs.add_widget(ui_label("TRACKER PREFERENCES", size=sp(14), bold=True, height=dp(27)))
         radius_row = GridLayout(cols=2, size_hint_y=None, height=dp(41), spacing=dp(8))
-        radius_row.add_widget(ui_label("Location uncertainty radius (m)", size=sp(10), color=MUTED, height=dp(40)))
+        radius_row.add_widget(ui_label("Phone movement before new history point (m)", size=sp(9), color=MUTED, height=dp(40)))
         self.radius_input = self._styled_input(self.db.setting("location_radius_m", "50"), "50")
         self.radius_input.input_filter = "int"
         radius_row.add_widget(self.radius_input)
@@ -1588,9 +1596,16 @@ class CiaoTrackerApp(App):
 
     def _save_preferences(self, *_):
         try:
-            radius = max(1, min(5000, int(self.radius_input.text or "50")))
+            radius = max(5, min(5000, int(self.radius_input.text or "50")))
+            accuracy = max(10, min(2000, int(self.max_accuracy_input.text or "200")))
             self.db.set_setting("location_radius_m", radius)
-            self._popup("Saved", f"Location radius set to {radius} metres.")
+            self.db.set_setting("location_max_accuracy_m", accuracy)
+            self.gps.max_accuracy_m = float(accuracy)
+            self._popup(
+                "Saved",
+                f"New sighting movement threshold: {radius} m. "
+                f"GPS fixes weaker than ±{accuracy} m will be ignored.",
+            )
         except Exception as exc:
             self._popup("Invalid setting", str(exc))
 
