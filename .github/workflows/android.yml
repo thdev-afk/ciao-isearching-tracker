@@ -1,4 +1,4 @@
-name: Build Ciao Tracker V1.8.5 Android APK
+name: Build Ciao Tracker V1.8.6 Android APK
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build V1.8.5 debug APK (ARM64)
+    name: Build V1.8.6 debug APK (ARM64)
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -270,8 +270,8 @@ jobs:
         if: success() && github.ref == 'refs/heads/main' && env.HAS_STABLE_SIGNING_KEY == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.8.5
-          name: Ciao Tracker v1.8.5
+          tag_name: v1.8.6
+          name: Ciao Tracker v1.8.6
           body: |
             Android debug APK for Ciao Tracker.
             Install manually and approve Android's package installer prompt.
@@ -283,7 +283,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ciao-tracker-v1.8.5-android-${{ github.run_number }}
+          name: ciao-tracker-v1.8.6-android-${{ github.run_number }}
           path: |
             bin/*.apk
             build.log
