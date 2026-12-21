@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import re
+import ssl
 import urllib.request
 import webbrowser
 from urllib.parse import urlparse
 
-APP_VERSION = "1.8.6"
+APP_VERSION = "1.8.7"
 GITHUB_REPOSITORY = "thdev-afk/ciao-isearching-tracker"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 
@@ -30,6 +31,15 @@ def is_newer_version(candidate: str, current: str = APP_VERSION) -> bool:
     return left + (0,) * (width - len(left)) > right + (0,) * (width - len(right))
 
 
+def _create_ssl_context():
+    """Use certifi's CA bundle, which is packaged with Android builds."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except (ImportError, OSError, ssl.SSLError):
+        return ssl.create_default_context()
+
+
 def check_latest_release(timeout: float = 10.0) -> dict:
     request = urllib.request.Request(
         LATEST_RELEASE_API,
@@ -39,7 +49,7 @@ def check_latest_release(timeout: float = 10.0) -> dict:
             "X-GitHub-Api-Version": "2022-11-28",
         },
     )
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+    with urllib.request.urlopen(request, timeout=timeout, context=_create_ssl_context()) as response:
         release = json.loads(response.read().decode("utf-8"))
 
     if not isinstance(release, dict):
