@@ -6,11 +6,11 @@ source.dir = .
 source.include_exts = py,kv,png,jpg,jpeg,atlas,md,txt,wav
 android.add_src = android_src
 # The CI workflow inserts TrackerForegroundService into the SDL2 manifest template.
-version = 1.8.6
+version = 1.8.7
 # Cloud Android builds use the python-for-android develop branch.
 # Keep python3 and hostpython3 on the same version.
 p4a.branch = develop
-requirements = python3==3.14.2,hostpython3==3.14.2,kivy,plyer,kivy-garden.mapview,pyjnius
+requirements = python3==3.14.2,hostpython3==3.14.2,kivy,plyer,kivy-garden.mapview,pyjnius,certifi
 orientation = portrait
 fullscreen = 1
 android.window_softinput_mode = adjustResize
