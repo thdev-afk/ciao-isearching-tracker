@@ -1,4 +1,4 @@
-"""Ciao iSearching Tracker — V1.7 full-screen phone UI and persistent Android BLE service."""
+"""Ciao iSearching Tracker — improved GPS history, BLE monitoring and update checks."""
 from __future__ import annotations
 
 import os
@@ -36,7 +36,7 @@ from ciao_tracker.database import TrackerDatabase
 from ciao_tracker.autoconnect import eligible_auto_connect_addresses
 from ciao_tracker.ble_manager import create_ble_manager
 from ciao_tracker.ble_desktop import TX_POWER_UUID
-from ciao_tracker.location import LocationProvider
+from ciao_tracker.location import (LocationProvider, location_is_fresh, location_is_usable,\n    location_age_seconds, should_record_sighting)
 from ciao_tracker.platform_permissions import ensure_android_permissions, request_android_permissions
 from ciao_tracker.signal_lab import describe_capture, compare_capture_events, short_uuid
 from ciao_tracker.button_events import (
@@ -219,7 +219,11 @@ class CiaoTrackerApp(App):
                                         self.db.setting("low_battery_alerts", "on").lower() == "on")
         except Exception:
             pass
-        self.gps = LocationProvider(self._gps_update_from_thread, self._gps_status_from_thread)
+        self.gps = LocationProvider(
+            self._gps_update_from_thread,
+            self._gps_status_from_thread,
+            max_accuracy_m=float(self.db.setting("location_max_accuracy_m", "200")),
+        )
 
         self.current_tab = "Trackers"
         self.scan_results: dict[str, dict] = {}
@@ -241,6 +245,16 @@ class CiaoTrackerApp(App):
         self.map_widget = None
         self._last_sighting_time: dict[str, float] = {}
         self._status = "Ready"
+        self._update_check_running = False
+        self._latest_release_url = None
+        self._latest_release_version = None
+        self._update_status_text = (
+            f"Installed version {APP_VERSION}. Automatic update checks are "
+            f"{'ON' if self._auto_update_enabled() else 'OFF'}."
+        )
+        self.map_location_label = None
+        self.gps_autostart_toggle = None
+        self.auto_update_toggle = None
         self._camera_index = 0
         self._camera_capture_path = self.data_dir / "photos"
         self._camera_capture_path.mkdir(parents=True, exist_ok=True)
@@ -311,6 +325,14 @@ class CiaoTrackerApp(App):
         # the native foreground service then owns the connection and retries
         # whenever a known tracker comes back into range.
         Clock.schedule_once(self._start_saved_auto_connect, 1.5)
+        # Public-release checks are network-only and run on a worker thread.
+        # The default is once per day; a Settings switch can disable them.
+        Clock.schedule_once(self._startup_auto_update_check, 4.0)
+        self._auto_update_interval_event = Clock.schedule_interval(
+            self._periodic_auto_update_check, 3600.0
+        )
+        if self.db.setting("gps_auto_start", "off").lower() == "on":
+            Clock.schedule_once(self._auto_start_saved_gps, 2.5)
         return root
 
     def _sync_header(self, *_):
@@ -950,9 +972,9 @@ class CiaoTrackerApp(App):
 
     def _build_map(self):
         layout = self._page("Location map", "A sighting uses your phone's location when it detects a tracker.")
-        info = Panel(orientation="vertical", size_hint_y=None, height=dp(96), fill=PANEL_ALT)
+        info = Panel(orientation="vertical", size_hint_y=None, height=dp(112), fill=PANEL_ALT)
         info.add_widget(ui_label("The tracker has no GPS chip", size=sp(12), bold=True, height=dp(24)))
-        info.add_widget(ui_label("Map pins represent the phone's recorded position, not the exact physical position of the tag.", size=sp(10), color=MUTED, height=dp(35)))
+        info.add_widget(ui_label("Map pins represent the phone's recorded position, not the exact physical position of the tag. Old or inaccurate GPS fixes are excluded from new sightings.", size=sp(10), color=MUTED, height=dp(48)))
         layout.add_widget(info)
         if MAPVIEW_AVAILABLE:
             lat = (self.last_location or {}).get("latitude", 43.5978)
@@ -971,11 +993,9 @@ class CiaoTrackerApp(App):
             missing.add_widget(ui_label("Install kivy-garden.mapview from requirements.txt to enable the map view.", size=sp(10), color=MUTED, height=dp(36)))
             layout.add_widget(missing)
         location = self.last_location
-        if location:
-            text = f"Phone GPS: {location['latitude']:.6f}, {location['longitude']:.6f}  •  accuracy {location.get('accuracy_m') or '—'} m"
-        else:
-            text = "No GPS fix yet. Start GPS in Settings or enter a test coordinate."
-        layout.add_widget(ui_label(text, size=sp(10), color=MUTED, height=dp(40)))
+        text = self._location_summary(location)
+        self.map_location_label = ui_label(text, size=sp(10), color=MUTED, height=dp(44))
+        layout.add_widget(self.map_location_label)
         layout.add_widget(RoundedButton("REFRESH MAP", lambda *_: self.show_tab("Map"), tone="primary", height=dp(42)))
 
     def _build_history(self):
@@ -990,9 +1010,13 @@ class CiaoTrackerApp(App):
         for row in sightings:
             coords = "No phone GPS fix" if row["latitude"] is None else f"{row['latitude']:.5f}, {row['longitude']:.5f}"
             signal = f"{row['rssi']} dBm" if row["rssi"] is not None else "Signal unavailable"
-            card = Panel(orientation="vertical", size_hint_y=None, height=dp(88), fill=PANEL)
+            source_label = {"gps": "Phone GPS", "manual": "Manual test location",
+                            "no_fix": "No fresh GPS fix"}.get(row.get("source"), "Location source unknown")
+            accuracy = f"±{row['accuracy_m']:.0f} m" if row.get("accuracy_m") is not None else "accuracy unavailable"
+            card = Panel(orientation="vertical", size_hint_y=None, height=dp(96), fill=PANEL)
             card.add_widget(ui_label(f"{row['tracker_name']}  •  {row['seen_at']}", size=sp(10), bold=True, height=dp(25)))
-            card.add_widget(ui_label(f"{coords}  •  {signal}  •  accuracy ±{row['accuracy_m'] or '—'} m", size=sp(9), color=MUTED, height=dp(25)))
+            card.add_widget(ui_label(f"{coords}  •  {signal}", size=sp(9), color=MUTED, height=dp(22)))
+            card.add_widget(ui_label(f"{source_label}  •  {accuracy}", size=sp(9), color=MUTED, height=dp(22)))
             layout.add_widget(card)
 
     def _export_history(self, *_):
@@ -1036,13 +1060,22 @@ class CiaoTrackerApp(App):
         battery.add_widget(RoundedButton("SAVE BATTERY SETTINGS", self._save_battery_settings, tone="primary", height=dp(38), font_size=sp(10)))
         layout.add_widget(battery)
 
-        gps_panel = Panel(orientation="vertical", size_hint_y=None, height=dp(256), fill=PANEL)
+        gps_panel = Panel(orientation="vertical", size_hint_y=None, height=dp(300), fill=PANEL)
         gps_panel.add_widget(ui_label("LOCATION SETTINGS", size=sp(14), bold=True, height=dp(27)))
         gps_panel.add_widget(ui_label(self.gps_status, size=sp(10), color=MUTED, height=dp(21)))
         gps_buttons = GridLayout(cols=2, size_hint_y=None, height=dp(41), spacing=dp(8))
         gps_buttons.add_widget(RoundedButton("START GPS", self._start_gps, tone="success", height=dp(40), font_size=sp(10)))
         gps_buttons.add_widget(RoundedButton("STOP GPS", self._stop_gps, tone="secondary", height=dp(40), font_size=sp(10)))
         gps_panel.add_widget(gps_buttons)
+        self.gps_autostart_toggle = RoundedButton(
+            self._gps_autostart_text(), self._toggle_gps_auto_start,
+            tone="success" if self.db.setting("gps_auto_start", "off").lower() == "on" else "secondary",
+            height=dp(38), font_size=sp(9),
+        )
+        gps_panel.add_widget(self.gps_autostart_toggle)
+        gps_panel.add_widget(ui_label(
+            "GPS uses the phone's location while the app is active. Weak fixes are ignored; stale fixes expire after 5 minutes.",
+            size=sp(9), color=MUTED, height=dp(34)))
         gps_panel.add_widget(ui_label("Desktop test coordinate (latitude, longitude)", size=sp(10), color=MUTED, height=dp(20)))
         coords = GridLayout(cols=2, size_hint_y=None, height=dp(39), spacing=dp(8))
         self.lat_input = self._styled_input(str((self.last_location or {}).get("latitude", "")), "Latitude")
@@ -1145,22 +1178,27 @@ class CiaoTrackerApp(App):
             reads.add_widget(ui_label(f"{row['tracker_name']}  /  {row['characteristic_uuid']}\n{row['payload_hex']}", size=sp(9), color=TEXT, height=dp(42)))
         layout.add_widget(reads)
 
-        updater = Panel(orientation="vertical", size_hint_y=None, height=dp(132), fill=PANEL_ALT)
+        updater = Panel(orientation="vertical", size_hint_y=None, height=dp(176), fill=PANEL_ALT)
         updater.add_widget(ui_label("APP UPDATES", size=sp(13), bold=True, height=dp(25)))
         self.update_status_label = ui_label(
-            f"Installed version {APP_VERSION}. Check GitHub for the latest release.",
-            size=sp(9), color=MUTED, height=dp(31))
+            self._update_status_text,
+            size=sp(9), color=MUTED, height=dp(42))
         updater.add_widget(self.update_status_label)
         update_buttons = GridLayout(cols=2, size_hint_y=None, height=dp(42), spacing=dp(8))
         self.update_check_button = RoundedButton(
-            "CHECK FOR UPDATES", self._check_github_updates,
+            "CHECK NOW", self._check_github_updates,
             tone="primary", height=dp(41), font_size=sp(9))
         self.update_download_button = RoundedButton(
-            "OPEN DOWNLOAD", self._open_github_update,
+            "DOWNLOAD UPDATE", self._open_github_update,
             tone="success", height=dp(41), font_size=sp(9), disabled=True)
         update_buttons.add_widget(self.update_check_button)
         update_buttons.add_widget(self.update_download_button)
         updater.add_widget(update_buttons)
+        self.auto_update_toggle = RoundedButton(
+            self._auto_update_toggle_text(), self._toggle_auto_update_checks,
+            tone="success" if self._auto_update_enabled() else "secondary",
+            height=dp(36), font_size=sp(9))
+        updater.add_widget(self.auto_update_toggle)
         layout.add_widget(updater)
 
         about = Panel(orientation="vertical", size_hint_y=None, height=dp(100), fill=PANEL_ALT)
@@ -1168,12 +1206,59 @@ class CiaoTrackerApp(App):
         about.add_widget(ui_label("Button mapping: FFE1 is the press event; double press is two FFE1 events within 450 ms. 2A19 is battery only. Raw bytes and timing remain available for diagnostics.", size=sp(9), color=MUTED, height=dp(43)))
         layout.add_widget(about)
 
-    def _check_github_updates(self, *_):
+    def _set_update_status(self, message):
+        self._update_status_text = str(message)
+        label = getattr(self, "update_status_label", None)
+        if label is not None:
+            label.text = self._update_status_text
+
+    def _auto_update_enabled(self):
+        return self.db.setting("auto_update_checks", "on").lower() == "on"
+
+    def _auto_update_toggle_text(self):
+        return "AUTOMATIC UPDATE CHECKS: " + ("ON" if self._auto_update_enabled() else "OFF")
+
+    def _toggle_auto_update_checks(self, *_):
+        enabled = not self._auto_update_enabled()
+        self.db.set_setting("auto_update_checks", "on" if enabled else "off")
+        button = getattr(self, "auto_update_toggle", None)
+        if button is not None:
+            button.text = self._auto_update_toggle_text()
+            button.tone = "success" if enabled else "secondary"
+            button._base = button._tone_colors[button.tone]
+            button._redraw()
+        self._set_status("Automatic update checks " + ("enabled" if enabled else "disabled"))
+        self._set_update_status(
+            "Automatic checks enabled. The app checks GitHub about once per day."
+            if enabled else "Automatic update checks are off. Use CHECK NOW to check manually."
+        )
+        if enabled:
+            Clock.schedule_once(self._startup_auto_update_check, 0.2)
+
+    def _auto_update_due(self):
+        try:
+            previous = float(self.db.setting("last_update_check_epoch", "0"))
+            succeeded = self.db.setting("last_update_check_success", "no").lower() == "yes"
+        except (TypeError, ValueError):
+            previous, succeeded = 0.0, False
+        interval = 86400 if succeeded else 14400
+        return (time.time() - previous) >= interval
+
+    def _startup_auto_update_check(self, _dt):
+        if self._auto_update_enabled() and self._auto_update_due():
+            self._check_github_updates(silent=True)
+
+    def _periodic_auto_update_check(self, _dt):
+        self._startup_auto_update_check(_dt)
+
+    def _check_github_updates(self, *_, silent=False):
         if getattr(self, "_update_check_running", False):
             return
         self._update_check_running = True
-        self.update_check_button.disabled = True
-        self.update_status_label.text = "Checking the latest public GitHub release..."
+        button = getattr(self, "update_check_button", None)
+        if button is not None:
+            button.disabled = True
+        self._set_update_status("Checking the latest public GitHub release…")
 
         def worker():
             try:
@@ -1184,26 +1269,40 @@ class CiaoTrackerApp(App):
 
             def finish(_dt):
                 self._update_check_running = False
-                self.update_check_button.disabled = False
+                if button is not None:
+                    button.disabled = False
+                self.db.set_setting("last_update_check_epoch", int(time.time()))
+                self.db.set_setting("last_update_check_success", "no" if error else "yes")
+                download_button = getattr(self, "update_download_button", None)
                 if error:
-                    self.update_status_label.text = f"Update check failed: {error[:150]}"
+                    self._set_update_status(
+                        f"Couldn't reach GitHub for updates: {error[:120]}. The app will retry later."
+                    )
                     self._latest_release_url = None
-                    self.update_download_button.disabled = True
+                    if download_button is not None:
+                        download_button.disabled = True
                     return
+
                 self._latest_release_url = release.get("apk_url") or release.get("release_url")
                 self._latest_release_version = release.get("version", "unknown")
                 latest = self._latest_release_version
                 if is_newer_version(latest, APP_VERSION):
-                    self.update_status_label.text = (
-                        f"Update available: {latest}. Open the GitHub APK download; "
-                        "Android will ask you to confirm installation."
+                    message = (
+                        f"Update available: {latest}. Download the APK when ready; "
+                        "Android will ask you to approve installation."
                     )
-                    self.update_download_button.text = "DOWNLOAD UPDATE"
-                    self.update_download_button.disabled = not bool(self._latest_release_url)
+                    if download_button is not None:
+                        download_button.text = "DOWNLOAD UPDATE"
+                        download_button.disabled = not bool(self._latest_release_url)
+                    self._set_update_status(message)
+                    self._set_status(f"Ciao Tracker update {latest} is available")
                 else:
-                    self.update_status_label.text = f"You have the latest version ({APP_VERSION})."
-                    self.update_download_button.text = "OPEN GITHUB RELEASE"
-                    self.update_download_button.disabled = not bool(self._latest_release_url)
+                    self._set_update_status(
+                        f"You're up to date ({APP_VERSION}). Last checked just now."
+                    )
+                    if download_button is not None:
+                        download_button.text = "OPEN RELEASE PAGE"
+                        download_button.disabled = not bool(self._latest_release_url)
 
             Clock.schedule_once(finish, 0)
 
@@ -1413,6 +1512,27 @@ class CiaoTrackerApp(App):
         # Refresh visible readings without touching connection state or BLE worker state.
         self.show_tab(self.current_tab)
 
+    def _gps_autostart_text(self):
+        enabled = self.db.setting("gps_auto_start", "off").lower() == "on"
+        return "AUTO-START GPS: " + ("ON" if enabled else "OFF")
+
+    def _toggle_gps_auto_start(self, *_):
+        enabled = self.db.setting("gps_auto_start", "off").lower() != "on"
+        self.db.set_setting("gps_auto_start", "on" if enabled else "off")
+        button = getattr(self, "gps_autostart_toggle", None)
+        if button is not None:
+            button.text = self._gps_autostart_text()
+            button.tone = "success" if enabled else "secondary"
+            button._base = button._tone_colors[button.tone]
+            button._redraw()
+        self._set_status("GPS will " + ("start when the app opens" if enabled else "only start when you press START GPS"))
+        if enabled and not self.gps.running:
+            self._start_gps()
+
+    def _auto_start_saved_gps(self, _dt):
+        if self.db.setting("gps_auto_start", "off").lower() == "on":
+            self._start_gps()
+
     def _start_gps(self, *_):
         def begin(granted=True):
             if not granted:
@@ -1421,8 +1541,8 @@ class CiaoTrackerApp(App):
                 if self.current_tab == "Settings":
                     self.show_tab("Settings")
                 return
-            self.gps.start()
-            self._set_status("Starting phone GPS…")
+            started = self.gps.start()
+            self._set_status("Starting phone GPS…" if started else "Phone GPS could not be started.")
         if self.is_android:
             ensure_android_permissions("location", begin)
         else:
@@ -1437,8 +1557,10 @@ class CiaoTrackerApp(App):
             lat, lon = float(self.lat_input.text), float(self.lon_input.text)
             if not (-90 <= lat <= 90 and -180 <= lon <= 180):
                 raise ValueError("Coordinates are outside valid latitude/longitude ranges.")
-            self._apply_location({"latitude": lat, "longitude": lon, "accuracy_m": None})
-            self._popup("Location saved", "This test coordinate will be used for sightings until a phone GPS fix replaces it.")
+            from ciao_tracker.location import normalize_location
+            data = normalize_location(lat, lon, source="manual", provider="manual test coordinate")
+            self._apply_location(data)
+            self._popup("Location saved", "This test coordinate is marked as manual and will not be confused with a live GPS fix.")
         except Exception as exc:
             self._popup("Invalid coordinate", str(exc))
 
@@ -1476,19 +1598,58 @@ class CiaoTrackerApp(App):
             lon = self.db.setting("last_longitude", "")
             acc = self.db.setting("last_accuracy", "")
             if lat and lon:
-                return {"latitude": float(lat), "longitude": float(lon),
-                        "accuracy_m": float(acc) if acc else None}
+                return {
+                    "latitude": float(lat),
+                    "longitude": float(lon),
+                    "accuracy_m": float(acc) if acc != "" else None,
+                    "timestamp": self.db.setting("last_location_timestamp", ""),
+                    "source": self.db.setting("last_location_source", "gps"),
+                    "provider": self.db.setting("last_location_provider", "") or None,
+                    "altitude_m": float(self.db.setting("last_location_altitude", "")) if self.db.setting("last_location_altitude", "") else None,
+                    "speed_mps": float(self.db.setting("last_location_speed", "")) if self.db.setting("last_location_speed", "") else None,
+                }
         except Exception:
             pass
         return None
 
+    def _location_summary(self, location):
+        if not location:
+            return "No phone GPS fix yet. Start GPS in Settings."
+        source = str(location.get("source") or "gps")
+        if source == "gps":
+            age = location_age_seconds(location)
+            if age > 300:
+                return "Last phone GPS fix is stale. Start GPS to refresh it; stale positions are not attached to new sightings."
+        accuracy = location.get("accuracy_m")
+        accuracy_text = f"±{accuracy:.0f} m" if accuracy is not None else "accuracy unknown"
+        source_text = "Manual test location" if source == "manual" else "Phone GPS"
+        age = location_age_seconds(location)
+        age_text = "current" if age < 60 else f"{int(age // 60)} min old" if age < 3600 else f"{int(age // 3600)} hr old"
+        return (
+            f"{source_text}: {location['latitude']:.6f}, {location['longitude']:.6f} • "
+            f"{accuracy_text} • {age_text}"
+        )
+
     def _apply_location(self, data):
-        self.last_location = data
+        if not data:
+            return
+        self.last_location = dict(data)
         self.db.set_setting("last_latitude", data["latitude"])
         self.db.set_setting("last_longitude", data["longitude"])
-        self.db.set_setting("last_accuracy", data.get("accuracy_m") or "")
-        if self.current_tab == "Map":
-            Clock.schedule_once(lambda _dt: self.show_tab("Map"), 0)
+        self.db.set_setting("last_accuracy", data.get("accuracy_m") if data.get("accuracy_m") is not None else "")
+        self.db.set_setting("last_location_timestamp", data.get("timestamp") or datetime.now().astimezone().isoformat())
+        self.db.set_setting("last_location_source", data.get("source") or "gps")
+        self.db.set_setting("last_location_provider", data.get("provider") or "")
+        self.db.set_setting("last_location_altitude", data.get("altitude_m") if data.get("altitude_m") is not None else "")
+        self.db.set_setting("last_location_speed", data.get("speed_mps") if data.get("speed_mps") is not None else "")
+        self.gps_status = self._location_summary(self.last_location)
+        if self.map_location_label is not None:
+            self.map_location_label.text = self._location_summary(self.last_location)
+        if self.map_widget is not None:
+            try:
+                self.map_widget.center_on(data["latitude"], data["longitude"])
+            except Exception:
+                pass
 
     def _gps_update_from_thread(self, data):
         Clock.schedule_once(lambda _dt: self._apply_location(data), 0)
@@ -1810,17 +1971,50 @@ class CiaoTrackerApp(App):
         self._set_status("Find My Phone alert acknowledged")
 
     def _record_detection(self, address, rssi):
-        import time
-        now = time.monotonic()
-        if now - self._last_sighting_time.get(address, 0) < 25:
-            return
-        self._last_sighting_time[address] = now
-        location = self.last_location or {}
+        """Store useful phone-location sightings without stale fixes or scan spam."""
         try:
-            self.db.record_sighting(address, location.get("latitude"), location.get("longitude"),
-                                    location.get("accuracy_m"), rssi)
-        except Exception:
-            pass
+            location = self.last_location or {}
+            accuracy_limit = float(self.db.setting("location_max_accuracy_m", "200"))
+            usable = location_is_usable(
+                location, max_age_s=300, max_accuracy_m=accuracy_limit
+            )
+            sighting_location = location if usable else None
+            radius = max(5.0, min(5000.0, float(self.db.setting("location_radius_m", "50"))))
+            previous = self.db.latest_sighting(address)
+            if not should_record_sighting(
+                previous, sighting_location, min_interval_s=120,
+                no_location_interval_s=300, radius_m=radius,
+            ):
+                return
+
+            if usable:
+                latitude = location.get("latitude")
+                longitude = location.get("longitude")
+                accuracy = location.get("accuracy_m")
+                source = location.get("source", "gps")
+                provider = location.get("provider")
+                fix_timestamp = location.get("timestamp")
+                altitude = location.get("altitude_m")
+                speed = location.get("speed_mps")
+            else:
+                latitude = longitude = accuracy = altitude = speed = None
+                provider = None
+                fix_timestamp = None
+                source = "no_fix"
+
+            self.db.record_sighting(
+                address, latitude, longitude, accuracy, rssi,
+                source=source, provider=provider, fix_timestamp=fix_timestamp,
+                altitude_m=altitude, speed_mps=speed,
+            )
+            self._last_sighting_time[address] = time.monotonic()
+            if self.map_widget is not None and usable and MAPVIEW_AVAILABLE:
+                try:
+                    self.map_widget.add_marker(MapMarker(lat=latitude, lon=longitude))
+                except Exception:
+                    pass
+        except Exception as exc:
+            self._set_status(f"Could not save location sighting: {exc}")
 
     def _styled_popup(self, title, message, *, button_text="CLOSE", tone="primary"):
         body = BoxLayout(orientation="vertical", spacing=dp(12), padding=dp(16))
@@ -1904,6 +2098,10 @@ class CiaoTrackerApp(App):
                 self.ble.resume()
         except Exception:
             pass
+        try:
+            self._startup_auto_update_check(0)
+        except Exception:
+            pass
         return True
 
     def _disconnect_all_trackers(self, *_):
@@ -1927,6 +2125,11 @@ class CiaoTrackerApp(App):
             self.show_tab("Trackers")
 
     def on_stop(self):
+        try:
+            if getattr(self, "_auto_update_interval_event", None) is not None:
+                self._auto_update_interval_event.cancel()
+        except Exception:
+            pass
         try:
             if self._button_sequence_event is not None:
                 self._button_sequence_event.cancel()
