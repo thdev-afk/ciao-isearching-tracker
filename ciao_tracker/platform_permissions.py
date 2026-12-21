@@ -195,6 +195,15 @@ def ensure_android_permissions(feature: str, callback=None):
     elif feature == "camera":
         requested = [CAMERA]
     elif feature == "location":
+        # Approximate location is still valid access on Android 12+.
+        # Do not keep re-prompting for precise location if coarse was granted.
+        try:
+            if check_permission(FINE_LOCATION) or check_permission(COARSE_LOCATION):
+                if callback:
+                    callback(True)
+                return True
+        except Exception:
+            pass
         requested = [FINE_LOCATION, COARSE_LOCATION]
     elif feature == "notifications":
         requested = [POST_NOTIFICATIONS] if sdk_int >= 33 else []
