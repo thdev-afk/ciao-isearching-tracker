@@ -7,7 +7,7 @@ source.include_exts = py,kv,png,jpg,jpeg,atlas,md,txt,wav
 android.add_src = android_src
 android.extra_manifest_xml = android_manifest_extra.xml
 android.extra_manifest_application_arguments = android_manifest_application.xml
-version = 1.8.2
+version = 1.8.3
 # Cloud Android builds use the python-for-android develop branch.
 # Keep python3 and hostpython3 on the same version.
 p4a.branch = develop
