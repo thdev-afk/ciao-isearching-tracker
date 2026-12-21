@@ -1,6 +1,14 @@
-# Ciao iSearching Tracker — V1.8.5
+# Ciao iSearching Tracker — V1.8.6
 
 A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetooth Low Energy trackers. Windows is supported for development and protocol diagnostics; Android is the target for phone GPS, camera and persistent Bluetooth monitoring.
+
+## V1.8.6 first-startup permissions
+
+- On the first Android launch, the app requests its current feature runtime permissions together: Nearby Devices/Bluetooth, phone location, camera, and notifications on Android 13+.
+- Android may show multiple system permission sheets from the single request. Users can grant or deny each category independently; declined features explain or request access when used.
+- The initial permission sequence is remembered and is not repeated in full on every launch. Current grants are re-read on later launches.
+- Bluetooth connection startup waits for the initial permission sequence. The native BLE bridge can also initialize its Bluetooth adapter lazily if it was created before permission was granted.
+- Special app access for installing APK updates is still requested by Android's installer when the user installs an update; it is not a normal runtime permission. Background location is not requested because continuous background GPS tracking is not currently implemented.
 
 ## V1.8.5 nearby scan reliability
 
@@ -70,7 +78,7 @@ The app includes a native Android `connectedDevice` foreground service. On app s
 - Checks battery readings and issues low-battery notifications while the Activity is not visible.
 - Saves desired tracker addresses and alert preferences so the service can restore them if Android recreates it.
 
-Android requires a persistent foreground-service notification while the service is active. The app does not create a second in-app Bluetooth confirmation dialog. Android's own Nearby devices permission sheet is still required the first time BLE scanning/connection is used; this operating-system permission prompt cannot be removed by the app.
+Android requires a persistent foreground-service notification while the service is active. The app does not create a second in-app Bluetooth confirmation dialog. The app requests the permissions used by its features during first launch. Android may present separate system permission sheets, and users can decline any permission. Features can request declined access again when opened.
 
 A foreground service is not a guarantee against force-stop, revoked permissions, Bluetooth being disabled, battery-saver policies or device-manufacturer process restrictions. The service must be tested on the actual phone. Current Android guidance recommends a `connectedDevice` foreground service for long-lived BLE connections and requires the matching manifest service type and permission on Android 14 and later. See [Android BLE background communication](https://developer.android.com/develop/connectivity/bluetooth/ble/background) and [foreground-service types](https://developer.android.com/develop/background-work/services/fgs/service-types).
 
@@ -128,7 +136,7 @@ still require installation and testing on the actual device.
 
 ## First phone test checklist
 
-1. Install the debug APK and allow Nearby devices access when Android asks.
+1. Install the debug APK and launch it. On first launch, review the Android permission requests for Nearby Devices, location, camera and notifications (where supported).
 2. Open Tags, scan and add the tracker. It should connect automatically; no separate Connect tap is needed.
 3. Confirm the ongoing **Ciao Tracker is monitoring** notification appears.
 4. Lock the phone or switch to another app; confirm the monitoring notification remains.
