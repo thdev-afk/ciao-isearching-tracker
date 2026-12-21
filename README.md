@@ -175,3 +175,8 @@ the local Windows/WSL disk does not need to hold the Android SDK, NDK, or build 
 See [GITHUB_BUILD_GUIDE.md](GITHUB_BUILD_GUIDE.md) for repository setup, starting a
 cloud build, downloading the APK, and troubleshooting. The cloud build targets
 ARM64 first to reduce storage use. The project has not yet been phone-tested.
+
+
+## V1.8.1 cloud build note
+
+The GitHub Actions workflow now installs the Android SDK into Buildozer's own SDK directory, accepts Android SDK licenses, exposes `sdkmanager` at the path expected by Buildozer, and verifies that the Android Build Tools `aidl` executable exists before compilation. `aidl` is an Android SDK Build Tools utility; it is not a Python package or an app permission.

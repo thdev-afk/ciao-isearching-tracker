@@ -1,4 +1,4 @@
-name: Build Ciao Tracker V1.8 Android APK
+name: Build Ciao Tracker V1.8.1 Android APK
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build V1.8 debug APK (ARM64)
+    name: Build V1.8.1 debug APK (ARM64)
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -64,6 +64,39 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      # Buildozer keeps its SDK in ~/.buildozer/android/platform/android-sdk.
+      # Install the SDK into that exact directory so Buildozer can find AIDL.
+      - name: Select Buildozer Android SDK directory
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK_ROOT"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Set up Android SDK and accept licenses
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
+
+      - name: Make SDK manager compatible with Buildozer and verify AIDL
+        shell: bash
+        run: |
+          set -euxo pipefail
+          SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
+          SDKMANAGER="$(command -v sdkmanager)"
+          test -x "$SDKMANAGER"
+          # Current command-line tools place sdkmanager under cmdline-tools;
+          # Buildozer's SDK helper looks for the legacy tools/bin path.
+          mkdir -p "$SDK_ROOT/tools/bin"
+          ln -sf "$SDKMANAGER" "$SDK_ROOT/tools/bin/sdkmanager"
+          # setup-android accepts the SDK licenses before installing packages.
+          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
+          echo "Installed AIDL binaries:"
+          find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f -name aidl -print
+          test -n "$(find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f -name aidl -print -quit)"
+
       - name: Set up Python for python-for-android develop
         uses: actions/setup-python@v7
         with:
@@ -99,9 +132,9 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          # Ignore any Android SDK/NDK preconfigured on the runner. Buildozer
-          # manages a clean SDK/NDK pair in its own user directory.
-          unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT || true
+          # The SDK was installed into Buildozer's own default SDK directory
+          # and its AIDL executable was checked in the previous step.
+          unset ANDROID_NDK_HOME ANDROID_NDK_ROOT || true
           buildozer -v android debug 2>&1 | tee build.log
 
       - name: Collect build diagnostics
@@ -121,7 +154,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ciao-tracker-v1.8-android-${{ github.run_number }}
+          name: ciao-tracker-v1.8.1-android-${{ github.run_number }}
           path: |
             bin/*.apk
             build.log
