@@ -22,6 +22,7 @@ jobs:
       PYTHONFORANDROID_PREREQUISITES_INSTALL_INTERACTIVE: "0"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
       PYTHONUNBUFFERED: "1"
+      HAS_STABLE_SIGNING_KEY: ${{ secrets.CIAO_ANDROID_DEBUG_KEYSTORE_BASE64 != '' }}
 
     steps:
       - name: Check out project
@@ -229,7 +230,7 @@ jobs:
             -print 2>/dev/null | head -80 || true
 
       - name: Publish APK as a GitHub Release
-        if: success() && github.ref == 'refs/heads/main' && secrets.CIAO_ANDROID_DEBUG_KEYSTORE_BASE64 != ''
+        if: success() && github.ref == 'refs/heads/main' && env.HAS_STABLE_SIGNING_KEY == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.8.3
