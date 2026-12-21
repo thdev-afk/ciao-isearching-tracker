@@ -17,7 +17,7 @@ class GithubUpdaterTests(unittest.TestCase):
         self.assertTrue(is_newer_version('1.10.0', '1.9.9'))
 
     def test_app_version_is_set(self):
-        self.assertEqual(APP_VERSION, '1.8.7')
+        self.assertEqual(APP_VERSION, '1.8.8')
 
     def test_ssl_context_keeps_certificate_and_hostname_checks_enabled(self):
         context = _create_ssl_context()
