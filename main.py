@@ -576,6 +576,8 @@ class CiaoTrackerApp(App):
                 self.show_tab("Trackers")
                 return
             try:
+                if self.is_android and hasattr(self.ble, "attach"):
+                    self.ble.attach()
                 self.ble.start_scan(12)
                 self._scan_active = True
                 self._set_status("Scanning for nearby trackers…")
@@ -928,6 +930,8 @@ class CiaoTrackerApp(App):
             if not granted:
                 self._connection_notice = "Bluetooth permission is required to connect. Allow Nearby devices access in Android Settings."
             else:
+                if self.is_android and hasattr(self.ble, "attach"):
+                    self.ble.attach()
                 self._auto_connect_suspended.discard(address)
                 self._sync_auto_connect_targets()
                 self._maybe_auto_connect(address, reason="manual connect")
@@ -953,6 +957,8 @@ class CiaoTrackerApp(App):
 
         def reconnect(granted=True):
             if granted:
+                if self.is_android and hasattr(self.ble, "attach"):
+                    self.ble.attach()
                 self._auto_connect_suspended.discard(address)
                 self._sync_auto_connect_targets()
                 self._maybe_auto_connect(address, reason="resumed")
