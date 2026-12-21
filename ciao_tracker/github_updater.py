@@ -10,8 +10,9 @@ import json
 import re
 import urllib.request
 import webbrowser
+from urllib.parse import urlparse
 
-APP_VERSION = "1.8.3"
+APP_VERSION = "1.8.4"
 GITHUB_REPOSITORY = "thdev-afk/ciao-isearching-tracker"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 
@@ -41,26 +42,44 @@ def check_latest_release(timeout: float = 10.0) -> dict:
     with urllib.request.urlopen(request, timeout=timeout) as response:
         release = json.loads(response.read().decode("utf-8"))
 
+    if not isinstance(release, dict):
+        raise ValueError("GitHub returned an invalid release response.")
     assets = release.get("assets") or []
     apk = next(
         (asset for asset in assets
-         if str(asset.get("name", "")).lower().endswith(".apk")),
+         if str(asset.get("name", "")).lower().endswith(".apk")
+         and _is_github_url(asset.get("browser_download_url"))),
         None,
     )
     tag = str(release.get("tag_name") or "")
     version = tag.lstrip("vV")
-    if not version:
-        raise ValueError("The latest GitHub release has no version tag.")
+    if not version or not re.search(r"^\d+(?:\.\d+){1,3}$", version):
+        raise ValueError("The latest GitHub release has no valid version tag.")
+    release_url = release.get("html_url")
+    if not _is_github_url(release_url):
+        raise ValueError("GitHub returned an unexpected release URL.")
     return {
         "version": version,
-        "release_url": release.get("html_url"),
+        "release_url": release_url,
         "apk_url": (apk or {}).get("browser_download_url"),
         "apk_name": (apk or {}).get("name"),
+        "apk_size": (apk or {}).get("size"),
+        "published_at": release.get("published_at"),
+        "release_name": release.get("name") or tag,
+        "prerelease": bool(release.get("prerelease", False)),
     }
 
 
+def _is_github_url(url: str | None) -> bool:
+    try:
+        parsed = urlparse(str(url or ""))
+        return parsed.scheme == "https" and parsed.hostname == "github.com"
+    except Exception:
+        return False
+
+
 def open_release_url(url: str) -> None:
-    if not str(url).startswith("https://github.com/"):
+    if not _is_github_url(url):
         raise ValueError("Refusing to open a non-GitHub update URL.")
     try:
         from jnius import autoclass
@@ -78,10 +97,13 @@ def open_release_url(url: str) -> None:
 
 def start_apk_download(url: str, filename: str) -> int:
     """Queue an APK download with Android DownloadManager."""
-    if not str(url).startswith("https://github.com/"):
+    if not _is_github_url(url):
         raise ValueError("Refusing to download from a non-GitHub URL.")
-    if not str(url).lower().split("?", 1)[0].endswith(".apk"):
+    if not urlparse(str(url)).path.lower().endswith(".apk"):
         raise ValueError("The latest release does not contain a downloadable APK asset.")
+    filename = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if not filename.lower().endswith(".apk") or filename in {"", ".apk"}:
+        raise ValueError("The update filename must be a valid APK filename.")
     from jnius import autoclass
     PythonActivity = autoclass("org.kivy.android.PythonActivity")
     Context = autoclass("android.content.Context")
