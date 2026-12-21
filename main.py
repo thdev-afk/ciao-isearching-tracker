@@ -8,7 +8,8 @@ from functools import partial
 import time
 import threading
 
-from ciao_tracker.github_updater import APP_VERSION, check_latest_release, is_newer_version, open_release_url
+from ciao_tracker.github_updater import (APP_VERSION, check_latest_release, is_newer_version,
+    open_release_url, start_apk_download, poll_apk_download, launch_apk_installer)
 
 # On Windows, explicitly select Kivy's OpenCV camera backend. This prevents
 # Kivy from probing Raspberry Pi (picamera) and Linux GStreamer (gi) providers.
@@ -1190,7 +1191,8 @@ class CiaoTrackerApp(App):
                     self.update_download_button.disabled = True
                     return
                 self._latest_release_url = release.get("apk_url") or release.get("release_url")
-                latest = release.get("version", "unknown")
+                self._latest_release_version = release.get("version", "unknown")
+                latest = self._latest_release_version
                 if is_newer_version(latest, APP_VERSION):
                     self.update_status_label.text = (
                         f"Update available: {latest}. Open the GitHub APK download; "
@@ -1213,9 +1215,44 @@ class CiaoTrackerApp(App):
             self._popup("No update link", "Check GitHub for updates first.")
             return
         try:
-            open_release_url(url)
+            if self.is_android and url.lower().split("?", 1)[0].endswith(".apk"):
+                version = getattr(self, "_latest_release_version", "update")
+                download_id = start_apk_download(url, f"ciao-tracker-{version}.apk")
+                self._active_update_download_id = download_id
+                self.update_status_label.text = "Downloading update. Android's installer will open when it finishes."
+                if getattr(self, "_update_download_event", None) is not None:
+                    self._update_download_event.cancel()
+                self._update_download_event = Clock.schedule_interval(self._poll_github_update_download, 1.0)
+            else:
+                open_release_url(url)
         except Exception as exc:
-            self._popup("Could not open update", str(exc))
+            self._popup("Could not start update", str(exc))
+
+    def _poll_github_update_download(self, _dt):
+        download_id = getattr(self, "_active_update_download_id", None)
+        if download_id is None:
+            return False
+        try:
+            state = poll_apk_download(download_id)
+            if state["status"] == "pending":
+                return True
+            if state["status"] == "complete":
+                self._active_update_download_id = None
+                self._update_download_event = None
+                self.update_status_label.text = "Download complete. Android will ask you to confirm installation."
+                launch_apk_installer(state["uri"])
+                return False
+            self._active_update_download_id = None
+            self._update_download_event = None
+            self.update_status_label.text = "APK download did not complete."
+            self._popup("Update download failed", f"Download status: {state.get('status')} (reason {state.get('reason', 'unknown')}).")
+            return False
+        except Exception as exc:
+            self._active_update_download_id = None
+            self._update_download_event = None
+            self.update_status_label.text = "Could not open the Android installer."
+            self._popup("Update installer error", str(exc))
+            return False
 
     def _refresh_signal_target_options(self):
         """Refresh the selector from current live connection state."""
