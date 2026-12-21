@@ -1,0 +1,5 @@
+<service
+    android:name="com.ciaotracker.ble.TrackerForegroundService"
+    android:exported="false"
+    android:stopWithTask="false"
+    android:foregroundServiceType="connectedDevice" />

@@ -1,0 +1,129 @@
+name: Build Ciao Tracker V1.8 Android APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ciao-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    name: Build V1.8 debug APK (ARM64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      PYTHONFORANDROID_PREREQUISITES_INSTALL_INTERACTIVE: "0"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PYTHONUNBUFFERED: "1"
+
+    steps:
+      - name: Check out project
+        uses: actions/checkout@v7
+
+      # Standard GitHub-hosted Linux runners have limited local SSD space.
+      # Remove preinstalled tools not needed by this build; Buildozer downloads
+      # its own SDK/NDK under ~/.buildozer.
+      - name: Reclaim runner disk space
+        shell: bash
+        run: |
+          set -euxo pipefail
+          df -h /
+          sudo rm -rf \
+            /usr/local/lib/android/sdk \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /opt/hostedtoolcache/CodeQL
+          docker system prune -af || true
+          sudo apt-get clean
+          df -h /
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            git zip unzip build-essential \
+            autoconf automake libtool pkg-config \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo6 \
+            cmake libffi-dev libssl-dev gettext autopoint
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
+          df -h /
+
+      - name: Set up Java
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Python for python-for-android develop
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.14.2"
+
+      - name: Install Buildozer
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install legacy-cgi "Cython==0.29.34"
+          python -m pip install "git+https://github.com/kivy/buildozer"
+          buildozer --version
+          python --version
+
+      - name: Validate Android build configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f buildozer.spec
+          grep -q '^p4a.branch = develop$' buildozer.spec
+          grep -q '^android.api = 36$' buildozer.spec
+          grep -q '^android.ndk = 29$' buildozer.spec
+          grep -q '^android.archs = arm64-v8a$' buildozer.spec
+          grep -q '^requirements = python3==3.14.2,hostpython3==3.14.2,' buildozer.spec
+          echo "Build configuration:" 
+          grep -E '^(p4a.branch|requirements|android.api|android.minapi|android.ndk|android.archs) =' buildozer.spec
+          echo "Disk before build:"
+          df -h /
+
+      - name: Run project tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build Android debug APK
+        shell: bash
+        run: |
+          set -o pipefail
+          # Ignore any Android SDK/NDK preconfigured on the runner. Buildozer
+          # manages a clean SDK/NDK pair in its own user directory.
+          unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT || true
+          buildozer -v android debug 2>&1 | tee build.log
+
+      - name: Collect build diagnostics
+        if: always()
+        shell: bash
+        run: |
+          echo "--- Disk ---"
+          df -h / || true
+          echo "--- APK files ---"
+          find bin -maxdepth 1 -type f -name '*.apk' -ls 2>/dev/null || true
+          echo "--- SDL2 libraries found in build tree ---"
+          find .buildozer/android/platform/build-arm64-v8a_armeabi-v7a \
+            -type f \( -name 'libSDL2_mixer.so' -o -name 'libSDL2_ttf.so' -o -name 'libSDL2.so' \) \
+            -print 2>/dev/null | head -80 || true
+
+      - name: Upload APK and build log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ciao-tracker-v1.8-android-${{ github.run_number }}
+          path: |
+            bin/*.apk
+            build.log
+          if-no-files-found: warn
+          retention-days: 7

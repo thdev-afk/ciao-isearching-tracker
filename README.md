@@ -1,0 +1,177 @@
+# Ciao iSearching Tracker — V1.8.0
+
+A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetooth Low Energy trackers. Windows is supported for development and protocol diagnostics; Android is the target for phone GPS, camera and persistent Bluetooth monitoring.
+
+## V1.8 automatic connection improvements
+
+- Saved trackers now reconnect automatically when they are detected nearby.
+- Android starts connections for saved, unpaused trackers when the app opens; the native foreground service persists the desired device addresses and retries after a disconnect, including while the app is backgrounded.
+- Windows keeps a low-duty scan running while the app is open when saved trackers are disconnected, and connects only to exact addresses already in the saved tracker list.
+- Adding a newly discovered tracker starts its first connection automatically.
+- PAUSE opts an individual tracker out of auto-connect. RESUME re-enables automatic connection. A manual DISCONNECT suspends auto-connect for that tracker for the current app session; pressing CONNECT resumes it.
+- Unknown nearby devices are never auto-connected or paired.
+
+## V1.7 correction and improvements
+
+- Corrected the tracker's button mapping: **FFE1 is the physical button notification**. A double press is detected by receiving two FFE1 notifications from the same tracker within 450 ms.
+- Corrected **2A19 to battery-only**. It is the standard Battery Level characteristic under service 180F and is never treated as a button event.
+- Android's native foreground service performs the same timed FFE1 gesture detection, so Find My Phone continues to work while the Kivy screen is in the background.
+- Windows uses the same 450 ms gesture window. The first press is held briefly so the app can decide whether it was a single or double press before firing the camera shutter.
+- Preserved the actual parent GATT service UUID for every characteristic and notification so standard Battery Level and vendor events remain distinct.
+- Continued the portrait/full-screen Android layout, fixed bottom navigation, larger phone touch targets, inline connection status and scan/stop controls.
+- Preserved low-battery alert thresholds, one-alert-per-low-battery-episode behavior, existing SQLite history and V1.x database migration.
+
+## Confirmed button and battery behavior
+
+| Hardware event | App interpretation |
+|---|---|
+| One `FFE1` notification | One physical button press; if Camera is open and Wireless Shutter is enabled, take a photo after the 450 ms recognition window |
+| Two `FFE1` notifications from the same tracker within 450 ms | Double press; start Find My Phone |
+| `2A19` under standard Battery Service `180F` | Battery percentage only; update battery meter and low-battery alerts |
+| `FF03` / `AE02` | Retained in the raw protocol log; not assigned a button action |
+
+The app uses notification timing, not guessed payload bytes, to identify a double press. The 450 ms timing window can be tuned later if testing shows that this tracker firmware sends button notifications more slowly. No vendor-specific write is performed. The optional **Ring tracker** command uses only the standard Bluetooth SIG Immediate Alert service `1802/2A06`.
+
+## Main app sections
+
+1. **Tags** — scan, add, rename, group, pause/resume, connect, disconnect, ring and bulk-manage trackers. Saved, unpaused trackers automatically reconnect when they return to range. Displays battery, RSSI and connection state.
+2. **Camera** — live preview, front/rear camera selection, manual picture capture and single-press wireless shutter.
+3. **Map** — phone GPS location, tracker sightings, last-seen markers and an uncertainty radius.
+4. **History** — saved sightings, signal history and CSV export.
+5. **More** — tutorial, alert preferences, GPS controls and Bluetooth protocol diagnostics.
+
+The Bluetooth tracker does not contain GPS. Every recorded location is the phone's position when that phone detects the tracker.
+
+## Android background monitoring
+
+The app includes a native Android `connectedDevice` foreground service. On app startup it requests permission if needed, then adds every saved, unpaused tracker to the service's desired connection list. The service owns each `BluetoothGatt` connection independently of the Kivy Activity. While monitoring is active it:
+
+- Keeps listening for `FFE1`, `FF03`, `AE02` and standard Battery Level `2A19` notifications where exposed.
+- Infers a double press from two `FFE1` notifications within 450 ms.
+- Starts the repeating Find My Phone alarm and vibration natively, with a STOP action on its notification.
+- Reconnects requested trackers after disconnection with increasing delays.
+- Checks battery readings and issues low-battery notifications while the Activity is not visible.
+- Saves desired tracker addresses and alert preferences so the service can restore them if Android recreates it.
+
+Android requires a persistent foreground-service notification while the service is active. The app does not create a second in-app Bluetooth confirmation dialog. Android's own Nearby devices permission sheet is still required the first time BLE scanning/connection is used; this operating-system permission prompt cannot be removed by the app.
+
+A foreground service is not a guarantee against force-stop, revoked permissions, Bluetooth being disabled, battery-saver policies or device-manufacturer process restrictions. The service must be tested on the actual phone. Current Android guidance recommends a `connectedDevice` foreground service for long-lived BLE connections and requires the matching manifest service type and permission on Android 14 and later. See [Android BLE background communication](https://developer.android.com/develop/connectivity/bluetooth/ble/background) and [foreground-service types](https://developer.android.com/develop/background-work/services/fgs/service-types).
+
+## Windows setup
+
+Recommended: 64-bit Python 3.12 on Windows 10/11.
+
+1. Extract the complete project folder.
+2. Double-click `run_windows.bat`.
+3. The launcher creates `.venv`, installs dependencies and adds OpenCV camera support if needed.
+4. Turn on Windows Bluetooth and keep the tracker nearby.
+5. Select **Tags → Scan Nearby → Add**. The saved tracker connects automatically; keep the app running while Windows monitors for it.
+6. Open **Camera** and enable Wireless Shutter. One button press takes a photo after the click-recognition window.
+7. Press the tracker twice quickly to test Find My Phone while the desktop app is running.
+
+Windows does not have the Android foreground service. It can test the interface, BLE communication, camera, history and button timing while the app is open.
+
+Run the no-hardware tests:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+Manual environment setup:
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip wheel
+python -m pip install -r requirements.txt
+python main.py
+```
+
+If PowerShell blocks activation, use `run_windows.bat` instead.
+
+## Android APK build (recommended: GitHub Actions)
+
+Use the included cloud workflow instead of building inside WSL on a low-storage PC.
+The workflow is `.github/workflows/android.yml`; it runs on a GitHub-hosted Ubuntu
+runner, frees unused runner space, builds an ARM64 debug APK, runs the project tests,
+and uploads the APK and build log as an artifact.
+
+See [GITHUB_BUILD_GUIDE.md](GITHUB_BUILD_GUIDE.md) for complete instructions to create
+a private GitHub repository, publish this project, start the workflow, and download
+the APK. No WSL, Android SDK, or NDK needs to be installed on the Windows PC.
+
+The cloud build uses python-for-android `develop`, matching Python/host-Python 3.14.2,
+Android API 36, NDK 29, and `arm64-v8a` only to reduce disk use. Most newer Android
+phones support ARM64. Add `armeabi-v7a` only if the target phone is confirmed to be
+32-bit-only; that increases build storage and time.
+
+A successful workflow build proves packaging completed; it does not prove BLE,
+foreground-service, camera, GPS, or notifications work on the target phone. Those
+still require installation and testing on the actual device.
+
+## First phone test checklist
+
+1. Install the debug APK and allow Nearby devices access when Android asks.
+2. Open Tags, scan and add the tracker. It should connect automatically; no separate Connect tap is needed.
+3. Confirm the ongoing **Ciao Tracker is monitoring** notification appears.
+4. Lock the phone or switch to another app; confirm the monitoring notification remains.
+5. Verify a saved, unpaused tracker automatically reconnects after moving out of range and returning.
+6. Press the tracker once. The Android service should log one FFE1 notification; when Camera is open and Wireless Shutter is enabled, it should take one photo after the 450 ms detection window.
+7. Double-press the tracker. Two FFE1 notifications within 450 ms should start the Find My Phone alarm and vibration. Stop it from the system notification or in-app acknowledgement screen.
+8. Verify 2A19 changes update battery percentage only and never start Find My Phone.
+9. Test battery warning threshold, disconnect/reconnect, phone restart, multiple trackers and battery-saver behavior.
+
+## Low-battery alerts
+
+- Default threshold: 20% (configurable from 1% to 50%).
+- One alert per low-battery episode.
+- Alert state rearms after the battery reaches threshold + 5 percentage points.
+- Android can post a native notification while the app screen is backgrounded. Windows uses an operating-system notification attempt and an in-app status message.
+
+## Data and project layout
+
+The SQLite database lives in Kivy's application user-data directory, not inside the project ZIP. Existing tracker records, locations and settings are retained when replacing project files, provided the app's user-data directory is not deleted.
+
+```text
+Ciao_iSearching_Tracker_v1_8/
+├── main.py
+├── ciao_tracker/
+│   ├── ble_android.py
+│   ├── ble_desktop.py
+│   ├── ble_manager.py
+│   ├── button_events.py
+│   ├── database.py
+│   ├── location.py
+│   ├── platform_permissions.py
+│   └── signal_lab.py
+├── android_src/com/ciaotracker/ble/
+│   ├── BluetoothBridge.java
+│   └── TrackerForegroundService.java
+├── assets/find_phone_alert.wav
+├── tests/
+├── android_manifest_application.xml
+├── android_manifest_extra.xml
+├── buildozer.spec
+├── requirements.txt
+└── run_windows.bat
+```
+
+SQLite tables keep tracker records, sightings, raw notifications, button capture sessions, button capture events, readable GATT values and settings. All notification records include the characteristic UUID, parent service UUID, received time and raw payload.
+
+## Known limitations
+
+- Real Android phone testing and APK compilation are still required; build and service behavior vary by Buildozer, Android version and device manufacturer.
+- The 450 ms double-press interval is a software interpretation of two FFE1 events and may need adjustment after testing the tag's actual notification timing.
+- Camera shutter works only while the app's Camera section is open. A single press while the app is in the background does not launch the camera.
+- Phone GPS updates depend on location permission and a real GPS fix. Continuous background GPS recording is not implemented.
+- `FF03` and `AE02` remain diagnostic-only until their event meanings are confirmed.
+
+## Recommended APK build: GitHub Actions
+
+This project now includes `.github/workflows/android.yml`. It builds the debug APK
+on a GitHub-hosted Ubuntu runner and uploads the result as an Actions artifact, so
+the local Windows/WSL disk does not need to hold the Android SDK, NDK, or build tree.
+
+See [GITHUB_BUILD_GUIDE.md](GITHUB_BUILD_GUIDE.md) for repository setup, starting a
+cloud build, downloading the APK, and troubleshooting. The cloud build targets
+ARM64 first to reduce storage use. The project has not yet been phone-tested.

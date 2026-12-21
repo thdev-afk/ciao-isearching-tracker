@@ -1,0 +1,9 @@
+# Recommended desktop environment: 64-bit Python 3.12
+Kivy>=2.3.0,<3.0
+# 0.22.x supports Windows 10/11; Android uses the included native Java bridge.
+bleak>=0.22.3,<1.0
+plyer>=2.1.0
+kivy-garden.mapview>=1.0.6
+
+# Kivy uses OpenCV as its camera provider on Windows desktops.
+opencv-python>=4.9,<5; platform_system == "Windows"

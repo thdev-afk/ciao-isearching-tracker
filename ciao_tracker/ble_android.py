@@ -1,0 +1,139 @@
+"""Android BLE client backed by TrackerForegroundService.
+
+The Java service owns BluetoothGatt connections, reconnects while the app is in
+its background, and handles Find My Phone audio/vibration. Python receives a
+small JSON event queue while the Kivy Activity is active.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, Callable
+
+from kivy.clock import Clock
+
+
+PROPERTY_NAMES = {
+    0x02: "read",
+    0x04: "write-without-response",
+    0x08: "write",
+    0x10: "notify",
+    0x20: "indicate",
+}
+
+
+class AndroidBLEManager:
+    ACTION_SCAN = "com.ciaotracker.action.SCAN"
+    ACTION_SCAN_STOP = "com.ciaotracker.action.SCAN_STOP"
+    ACTION_CONNECT = "com.ciaotracker.action.CONNECT"
+    ACTION_DISCONNECT = "com.ciaotracker.action.DISCONNECT"
+    ACTION_DISCONNECT_ALL = "com.ciaotracker.action.DISCONNECT_ALL"
+    ACTION_RING = "com.ciaotracker.action.RING"
+    ACTION_STOP_ALARM = "com.ciaotracker.action.STOP_ALARM"
+    ACTION_ATTACH = "com.ciaotracker.action.ATTACH"
+    ACTION_SET_FIND_ENABLED = "com.ciaotracker.action.SET_FIND_ENABLED"
+    ACTION_SET_BATTERY_ALERTS = "com.ciaotracker.action.SET_BATTERY_ALERTS"
+
+    def __init__(self, emit: Callable[[dict[str, Any]], None]):
+        self.emit = emit
+        from jnius import autoclass
+
+        PythonActivity = autoclass("org.kivy.android.PythonActivity")
+        self.activity = PythonActivity.mActivity
+        self.service = autoclass("com.ciaotracker.ble.TrackerForegroundService")
+        self._poll_event = Clock.schedule_interval(self._poll_events, 0.20)
+        self._detached = False
+        self._command(self.ACTION_ATTACH)
+
+    def _send(self, kind: str, **data: Any) -> None:
+        try:
+            self.emit({"type": kind, **data})
+        except Exception:
+            pass
+
+    def _command(self, action: str, address: str = "", value: int = 0) -> None:
+        try:
+            self.service.command(self.activity, action, str(address or ""), int(value))
+        except Exception as exc:
+            self._send("error", message=f"Android background Bluetooth service: {exc}")
+
+    def _poll_events(self, _dt):
+        if self._detached:
+            return True
+        try:
+            raw = str(self.service.drainEventsJson())
+            if not raw or raw == "[]":
+                return True
+            events = json.loads(raw)
+            for event in events:
+                if not isinstance(event, dict):
+                    continue
+                if "value_hex" in event:
+                    try:
+                        event["value"] = bytes.fromhex(str(event.pop("value_hex")))
+                    except ValueError:
+                        event["value"] = b""
+                if "services_text" in event:
+                    rows = []
+                    for line in str(event.pop("services_text") or "").splitlines():
+                        fields = line.split("|")
+                        if len(fields) != 3:
+                            continue
+                        service_uuid, characteristic_uuid, raw_props = fields
+                        try:
+                            bits = int(raw_props)
+                        except ValueError:
+                            bits = 0
+                        props = [name for bit, name in PROPERTY_NAMES.items() if bits & bit]
+                        rows.append({"service": service_uuid.lower(),
+                                     "uuid": characteristic_uuid.lower(),
+                                     "properties": props})
+                    event["characteristics"] = rows
+                self.emit(event)
+        except Exception as exc:
+            # Avoid emitting a popup-worthy flood if the service is not ready yet.
+            self._send("service_poll_error", message=str(exc))
+        return True
+
+    def start_scan(self, seconds: int = 10):
+        self._send("scan_started", seconds=int(seconds))
+        self._command(self.ACTION_SCAN, value=max(3, min(30, int(seconds))))
+
+    def stop_scan(self):
+        self._command(self.ACTION_SCAN_STOP)
+        self._send("scan_stop_requested")
+
+    def connect(self, address: str):
+        self._command(self.ACTION_CONNECT, address)
+
+    def disconnect(self, address: str):
+        self._command(self.ACTION_DISCONNECT, address)
+
+    def disconnect_all(self):
+        self._command(self.ACTION_DISCONNECT_ALL)
+
+    def ring_tracker(self, address: str, duration: float = 1.5):
+        self._command(self.ACTION_RING, address,
+                      int(max(500, min(5000, float(duration) * 1000))))
+
+    def stop_find_phone_alert(self):
+        self._command(self.ACTION_STOP_ALARM)
+
+    def set_find_phone_enabled(self, enabled: bool):
+        self._command(self.ACTION_SET_FIND_ENABLED, value=1 if enabled else 0)
+
+    def set_battery_alerts(self, threshold: int, enabled: bool):
+        encoded = max(1, min(50, int(threshold))) + (1000 if enabled else 0)
+        self._command(self.ACTION_SET_BATTERY_ALERTS, value=encoded)
+
+    def shutdown(self):
+        """Detach the UI poller without disconnecting the persistent service."""
+        self._detached = True
+        try:
+            self._poll_event.cancel()
+        except Exception:
+            pass
+
+    def resume(self):
+        if self._detached:
+            self._detached = False
+            self._poll_event = Clock.schedule_interval(self._poll_events, 0.20)
