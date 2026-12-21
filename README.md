@@ -1,6 +1,13 @@
-# Ciao iSearching Tracker — V1.8.4
+# Ciao iSearching Tracker — V1.8.5
 
 A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetooth Low Energy trackers. Windows is supported for development and protocol diagnostics; Android is the target for phone GPS, camera and persistent Bluetooth monitoring.
+
+## V1.8.5 nearby scan reliability
+
+- Android BLE scanner access is deferred until after Nearby Devices permission is granted. Service startup no longer calls the permission-protected scanner API prematurely.
+- Scanner permission loss, Bluetooth-off state, scan startup failures and malformed scan callbacks are converted into visible app status/errors instead of uncaught UI-thread exceptions.
+- BLE callback/UI event failures are isolated so a bad scan result cannot take down the Kivy event loop.
+- Scan failure and completion paths reset the scan state, allowing another scan attempt.
 
 ## V1.8.4 GPS and update improvements
 
