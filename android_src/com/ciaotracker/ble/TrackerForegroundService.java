@@ -31,6 +31,11 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Owns the Android BLE GATT connections independently of the Kivy Activity.
@@ -46,9 +51,18 @@ public final class TrackerForegroundService extends Service {
     private static final String CHANNEL_ALARM = "ciao_tracker_phone_alarm";
     private static final String CHANNEL_BATTERY = "ciao_tracker_low_battery";
     private static final String CHANNEL_CONNECTIONS = "ciao_tracker_connection_events";
+    private static final String CHANNEL_UPDATES = "ciao_tracker_updates";
     private static final int NOTIFICATION_MONITOR = 4310;
     private static final int NOTIFICATION_ALARM = 4311;
+    private static final int NOTIFICATION_UPDATE = 4312;
     private static final int NOTIFICATION_CONNECTION_BASE = 4400;
+    private static final String KEY_START_AT_BOOT = "start_service_at_boot";
+    private static final String KEY_KEEP_BACKGROUND = "keep_monitoring_after_close";
+    private static final String KEY_CONNECTION_ALERTS = "connection_notifications";
+    private static final String KEY_RECONNECT_MODE = "reconnect_mode";
+    private static final String KEY_BATTERY_POLL_MINUTES = "battery_poll_minutes";
+    private static final String KEY_IGNORED_UPDATE = "ignored_update_version";
+    private static final String KEY_AUTO_UPDATE_CHECKS = "auto_update_checks";
     private static final long CONNECT_TIMEOUT_MS = 25000L;
     private static final long MAX_RECONNECT_DELAY_MS = 120000L;
 
@@ -64,6 +78,8 @@ public final class TrackerForegroundService extends Service {
     private static final String ACTION_SET_FIND_ENABLED = "com.ciaotracker.action.SET_FIND_ENABLED";
     private static final String ACTION_SET_BATTERY_ALERTS = "com.ciaotracker.action.SET_BATTERY_ALERTS";
     private static final String ACTION_SET_TRACKER_NAME = "com.ciaotracker.action.SET_TRACKER_NAME";
+    private static final String ACTION_IGNORE_UPDATE = "com.ciaotracker.action.IGNORE_UPDATE";
+    static final String ACTION_BOOT_RESTORE = "com.ciaotracker.action.BOOT_RESTORE";
 
     private static final ConcurrentLinkedQueue<String> EVENTS = new ConcurrentLinkedQueue<>();
     private static final String UUID_BATTERY_SERVICE = "0000180f-0000-1000-8000-00805f9b34fb";
@@ -73,6 +89,7 @@ public final class TrackerForegroundService extends Service {
     // this window are interpreted as a double press by the app/service.
     private static final long DOUBLE_PRESS_WINDOW_MS = 450L;
 
+    private static volatile TrackerForegroundService activeInstance;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> desiredAddresses = new HashSet<>();
     private final Set<String> connectedAddresses = new HashSet<>();
@@ -91,6 +108,12 @@ public final class TrackerForegroundService extends Service {
     private boolean findPhoneEnabled = true;
     private boolean batteryAlertsEnabled = true;
     private int batteryThreshold = 20;
+    private boolean keepBackgroundMonitoring = true;
+    private boolean connectionNotificationsEnabled = true;
+    private String reconnectMode = "balanced";
+    private int batteryPollMinutes = 30;
+    private boolean autoUpdateChecksEnabled = true;
+    private volatile boolean updateCheckRunning = false;
     private String phoneAlarmAddress = "";
     private final Runnable batteryPollRunnable = new Runnable() {
         @Override public void run() {
@@ -100,7 +123,8 @@ public final class TrackerForegroundService extends Service {
                     catch (Exception ignored) { }
                 }
             }
-            if (!desiredAddresses.isEmpty()) handler.postDelayed(this, 30L * 60L * 1000L);
+            if (!desiredAddresses.isEmpty()) handler.postDelayed(this,
+                    Math.max(5, batteryPollMinutes) * 60L * 1000L);
         }
     };
 
@@ -120,6 +144,105 @@ public final class TrackerForegroundService extends Service {
         } catch (Exception ex) {
             JSONObject e = event("error"); put(e, "message", "Could not start Bluetooth background service: " + ex.getMessage()); enqueueEvent(e);
         }
+    }
+
+    /** Save user-controlled background service behavior without changing the saved tracker list. */
+    public static void setServiceOptions(Context context, boolean startAtBoot,
+            boolean keepBackground, boolean connectionAlerts, String reconnect,
+            int pollMinutes, boolean autoUpdateChecks) {
+        try {
+            SharedPreferences prefs = context.getSharedPreferences(PREFS, MODE_PRIVATE);
+            prefs.edit()
+                    .putBoolean(KEY_START_AT_BOOT, startAtBoot)
+                    .putBoolean(KEY_KEEP_BACKGROUND, keepBackground)
+                    .putBoolean(KEY_CONNECTION_ALERTS, connectionAlerts)
+                    .putString(KEY_RECONNECT_MODE, "fast".equals(reconnect) ? "fast" : "balanced")
+                    .putInt(KEY_BATTERY_POLL_MINUTES, Math.max(5, Math.min(120, pollMinutes)))
+                    .putBoolean(KEY_AUTO_UPDATE_CHECKS, autoUpdateChecks)
+                    .apply();
+            TrackerForegroundService service = activeInstance;
+            if (service != null) {
+                service.handler.post(() -> {
+                    service.loadServiceOptions(prefs);
+                    service.scheduleBatteryPoll();
+                    service.scheduleBackgroundUpdateCheck();
+                });
+            }
+        } catch (Exception ex) {
+            JSONObject e = event("error");
+            put(e, "message", "Could not save background service settings: " + ex.getMessage());
+            enqueueEvent(e);
+        }
+    }
+
+    /** Persist and display a release alert with explicit Ignore and Install actions. */
+    public static void notifyUpdateAvailable(Context context, String version,
+            String apkUrl, String apkName, String releaseUrl) {
+        if (version == null || version.trim().isEmpty()) return;
+        Context app = context.getApplicationContext();
+        SharedPreferences prefs = app.getSharedPreferences(PREFS, MODE_PRIVATE);
+        if (version.equals(prefs.getString(KEY_IGNORED_UPDATE, ""))) return;
+        String targetUrl = (apkUrl == null || apkUrl.isEmpty()) ? releaseUrl : apkUrl;
+        if (targetUrl == null || targetUrl.isEmpty()) return;
+        try {
+            NotificationManager manager = (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                NotificationChannel channel = new NotificationChannel(CHANNEL_UPDATES,
+                        "Ciao Tracker updates", NotificationManager.IMPORTANCE_DEFAULT);
+                channel.setDescription("Alerts when a newer Ciao Tracker release is available.");
+                manager.createNotificationChannel(channel);
+            }
+
+            Intent launch = app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+            if (launch == null) return;
+            // Recreate the app Activity with the update details attached so a
+            // cold launch can consume the selected install action deterministically.
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            launch.putExtra("ciao_update_install", true);
+            launch.putExtra("ciao_update_version", version);
+            launch.putExtra("ciao_update_url", targetUrl);
+            launch.putExtra("ciao_update_apk_name", apkName == null ? "ciao-tracker-" + version + ".apk" : apkName);
+            launch.putExtra("ciao_update_release_url", releaseUrl == null ? targetUrl : releaseUrl);
+            PendingIntent installPending = PendingIntent.getActivity(app, NOTIFICATION_UPDATE + 1,
+                    launch, PendingIntent.FLAG_UPDATE_CURRENT | pendingIntentImmutableFlag());
+
+            Intent ignore = new Intent(app, TrackerForegroundService.class).setAction(ACTION_IGNORE_UPDATE);
+            ignore.putExtra("version", version);
+            PendingIntent ignorePending = PendingIntent.getService(app, NOTIFICATION_UPDATE + 2,
+                    ignore, PendingIntent.FLAG_UPDATE_CURRENT | pendingIntentImmutableFlag());
+
+            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? new Notification.Builder(app, CHANNEL_UPDATES) : new Notification.Builder(app);
+            builder.setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("Ciao Tracker update available")
+                    .setContentText("Version " + version + " is ready to install.")
+                    .setCategory(Notification.CATEGORY_RECOMMENDATION)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    .setPriority(Notification.PRIORITY_DEFAULT)
+                    .addAction(android.R.drawable.ic_menu_close_clear_cancel, "IGNORE VERSION", ignorePending)
+                    .addAction(android.R.drawable.stat_sys_download,
+                            apkUrl != null && !apkUrl.isEmpty() ? "INSTALL" : "OPEN RELEASE",
+                            installPending)
+                    .setContentIntent(installPending);
+            manager.notify(NOTIFICATION_UPDATE, builder.build());
+        } catch (SecurityException ex) {
+            // Android 13+ suppresses normal notifications until POST_NOTIFICATIONS is granted.
+        } catch (Exception ex) {
+            JSONObject e = event("error");
+            put(e, "message", "Could not display the update notification: " + ex.getMessage());
+            enqueueEvent(e);
+        }
+    }
+
+    public static String getIgnoredUpdateVersion(Context context) {
+        return context.getSharedPreferences(PREFS, MODE_PRIVATE)
+                .getString(KEY_IGNORED_UPDATE, "");
+    }
+
+    private static int pendingIntentImmutableFlag() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0;
     }
 
     /** Store a saved display name for background connection notifications. */
@@ -179,6 +302,7 @@ public final class TrackerForegroundService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        activeInstance = this;
         createNotificationChannels();
         vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -196,6 +320,7 @@ public final class TrackerForegroundService extends Service {
         findPhoneEnabled = preferences.getBoolean("find_phone_enabled", true);
         batteryAlertsEnabled = preferences.getBoolean("battery_alerts_enabled", true);
         batteryThreshold = preferences.getInt("battery_threshold", 20);
+        loadServiceOptions(preferences);
         try {
             bridge = new BluetoothBridge(this);
         } catch (RuntimeException ex) {
@@ -217,6 +342,8 @@ public final class TrackerForegroundService extends Service {
             }
             ensureForeground("Restoring tracker connections…");
             reconnectDesiredAddresses();
+            scheduleBatteryPoll();
+            scheduleBackgroundUpdateCheck();
             return START_STICKY;
         }
 
@@ -224,7 +351,7 @@ public final class TrackerForegroundService extends Service {
         if (address == null) address = "";
         int value = intent.getIntExtra("value", 10);
 
-        if (ACTION_ATTACH.equals(action)) {
+        if (ACTION_ATTACH.equals(action) || ACTION_BOOT_RESTORE.equals(action)) {
             if (!desiredAddresses.isEmpty()) {
                 ensureForeground("Monitoring " + desiredAddresses.size() + " saved tracker(s)");
                 for (String connected : new HashSet<>(connectedAddresses)) {
@@ -232,6 +359,7 @@ public final class TrackerForegroundService extends Service {
                 }
                 reconnectDesiredAddresses();
                 scheduleBatteryPoll();
+                scheduleBackgroundUpdateCheck();
             } else {
                 stopSelf();
             }
@@ -243,6 +371,15 @@ public final class TrackerForegroundService extends Service {
                         .putString("tracker_name_" + address, name.trim()).apply();
             }
             if (desiredAddresses.isEmpty() && connectedAddresses.isEmpty()) stopSelf();
+        } else if (ACTION_IGNORE_UPDATE.equals(action)) {
+            String ignored = intent.getStringExtra("version");
+            if (ignored != null && !ignored.trim().isEmpty()) {
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString(KEY_IGNORED_UPDATE, ignored.trim()).apply();
+                NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+                if (manager != null) manager.cancel(NOTIFICATION_UPDATE);
+            }
+            stopIfNoDesiredTrackers();
         } else if (ACTION_SET_FIND_ENABLED.equals(action)) {
             findPhoneEnabled = value != 0;
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("find_phone_enabled", findPhoneEnabled).apply();
@@ -255,6 +392,9 @@ public final class TrackerForegroundService extends Service {
                     .putBoolean("battery_alerts_enabled", batteryAlertsEnabled)
                     .putInt("battery_threshold", batteryThreshold).apply();
             stopIfNoDesiredTrackers();
+        } else if ("com.ciaotracker.action.REFRESH_OPTIONS".equals(action)) {
+            loadServiceOptions(getSharedPreferences(PREFS, MODE_PRIVATE));
+            scheduleBatteryPoll();
         } else if (ACTION_SCAN.equals(action)) {
             if (bridge == null) {
                 bleListener.onError("Bluetooth service is not available. Close and reopen Ciao Tracker, then try again.");
@@ -278,6 +418,7 @@ public final class TrackerForegroundService extends Service {
             persistDesiredAddresses();
             ensureForeground("Connecting to tracker…");
             beginConnection(address, false);
+            scheduleBackgroundUpdateCheck();
         } else if (ACTION_DISCONNECT.equals(action)) {
             desiredAddresses.remove(address);
             persistDesiredAddresses();
@@ -498,7 +639,121 @@ public final class TrackerForegroundService extends Service {
 
     private void scheduleBatteryPoll() {
         handler.removeCallbacks(batteryPollRunnable);
-        if (!desiredAddresses.isEmpty()) handler.postDelayed(batteryPollRunnable, 30L * 60L * 1000L);
+        if (!desiredAddresses.isEmpty()) handler.postDelayed(batteryPollRunnable,
+                Math.max(5, batteryPollMinutes) * 60L * 1000L);
+    }
+
+    private void loadServiceOptions(SharedPreferences preferences) {
+        keepBackgroundMonitoring = preferences.getBoolean(KEY_KEEP_BACKGROUND, true);
+        connectionNotificationsEnabled = preferences.getBoolean(KEY_CONNECTION_ALERTS, true);
+        reconnectMode = "fast".equals(preferences.getString(KEY_RECONNECT_MODE, "balanced"))
+                ? "fast" : "balanced";
+        batteryPollMinutes = Math.max(5, Math.min(120,
+                preferences.getInt(KEY_BATTERY_POLL_MINUTES, 30)));
+        autoUpdateChecksEnabled = preferences.getBoolean(KEY_AUTO_UPDATE_CHECKS, true);
+    }
+
+    private final Runnable backgroundUpdateCheckRunnable = new Runnable() {
+        @Override public void run() {
+            if (autoUpdateChecksEnabled && !desiredAddresses.isEmpty()) {
+                checkForUpdatesInBackground();
+                handler.postDelayed(this, 12L * 60L * 60L * 1000L);
+            }
+        }
+    };
+
+    private void scheduleBackgroundUpdateCheck() {
+        handler.removeCallbacks(backgroundUpdateCheckRunnable);
+        if (autoUpdateChecksEnabled && !desiredAddresses.isEmpty()) {
+            handler.postDelayed(backgroundUpdateCheckRunnable, 15L * 1000L);
+        }
+    }
+
+    private void checkForUpdatesInBackground() {
+        if (updateCheckRunning) return;
+        updateCheckRunning = true;
+        new Thread(() -> {
+            HttpURLConnection connection = null;
+            try {
+                URL endpoint = new URL("https://api.github.com/repos/thdev-afk/ciao-isearching-tracker/releases/latest");
+                connection = (HttpURLConnection) endpoint.openConnection();
+                connection.setRequestMethod("GET");
+                connection.setConnectTimeout(12000);
+                connection.setReadTimeout(12000);
+                connection.setRequestProperty("Accept", "application/vnd.github+json");
+                connection.setRequestProperty("User-Agent", "CiaoTracker-Android-Updater");
+                StringBuilder response = new StringBuilder();
+                try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                        connection.getInputStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = reader.readLine()) != null) response.append(line);
+                }
+                JSONObject release = new JSONObject(response.toString());
+                String tag = release.optString("tag_name", "").replaceFirst("^[vV]", "");
+                String current = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                if (tag.isEmpty() || current == null || compareVersions(tag, current) <= 0) return;
+                String releaseUrl = release.optString("html_url", "");
+                if (!isTrustedGithubUrl(releaseUrl)) return;
+                String apkUrl = "";
+                String apkName = "";
+                JSONArray assets = release.optJSONArray("assets");
+                if (assets != null) {
+                    for (int i = 0; i < assets.length(); i++) {
+                        JSONObject asset = assets.optJSONObject(i);
+                        if (asset == null) continue;
+                        String name = asset.optString("name", "");
+                        String candidate = asset.optString("browser_download_url", "");
+                        if (name.toLowerCase(java.util.Locale.US).endsWith(".apk")
+                                && isTrustedGithubUrl(candidate)) {
+                            apkName = name;
+                            apkUrl = candidate;
+                            break;
+                        }
+                    }
+                }
+                final String updateVersion = tag;
+                final String updateApkUrl = apkUrl;
+                final String updateApkName = apkName;
+                handler.post(() -> {
+                    if (!desiredAddresses.isEmpty() && autoUpdateChecksEnabled) {
+                        notifyUpdateAvailable(this, updateVersion, updateApkUrl,
+                                updateApkName, releaseUrl);
+                    }
+                });
+            } catch (Exception ignored) {
+                // A failed background check is retried at the next 12-hour interval.
+            } finally {
+                if (connection != null) connection.disconnect();
+                updateCheckRunning = false;
+            }
+        }, "CiaoTracker-update-check").start();
+    }
+
+    private static boolean isTrustedGithubUrl(String value) {
+        try {
+            Uri uri = Uri.parse(value);
+            return "https".equalsIgnoreCase(uri.getScheme())
+                    && "github.com".equalsIgnoreCase(uri.getHost());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private static int compareVersions(String left, String right) {
+        String[] a = left.split("\\.");
+        String[] b = right.split("\\.");
+        int count = Math.max(a.length, b.length);
+        for (int i = 0; i < count; i++) {
+            int x = i < a.length ? parseVersionPart(a[i]) : 0;
+            int y = i < b.length ? parseVersionPart(b[i]) : 0;
+            if (x != y) return Integer.compare(x, y);
+        }
+        return 0;
+    }
+
+    private static int parseVersionPart(String value) {
+        try { return Integer.parseInt(value.replaceAll("[^0-9].*$", "")); }
+        catch (Exception ignored) { return 0; }
     }
 
     private void beginConnection(String address, boolean autoConnect) {
@@ -546,7 +801,9 @@ public final class TrackerForegroundService extends Service {
                 || reconnectScheduledAddresses.contains(address)) return;
         int attempt = reconnectAttempts.containsKey(address) ? reconnectAttempts.get(address) + 1 : 1;
         reconnectAttempts.put(address, attempt);
-        long delay = Math.min(MAX_RECONNECT_DELAY_MS, 2000L * (1L << Math.min(6, attempt - 1)));
+        long baseDelay = "fast".equals(reconnectMode) ? 1000L : 3000L;
+        long maxDelay = "fast".equals(reconnectMode) ? 30000L : MAX_RECONNECT_DELAY_MS;
+        long delay = Math.min(maxDelay, baseDelay * (1L << Math.min(6, attempt - 1)));
         updateMonitorNotification("Reconnecting to " + trackerDisplayName(address)
                 + " (attempt " + attempt + ")");
         reconnectScheduledAddresses.add(address);
@@ -585,6 +842,7 @@ public final class TrackerForegroundService extends Service {
         handler.postDelayed(() -> {
             if (desiredAddresses.isEmpty() && connectedAddresses.isEmpty()) {
                 handler.removeCallbacks(batteryPollRunnable);
+                handler.removeCallbacks(backgroundUpdateCheckRunnable);
                 stopForegroundCompat();
                 stopSelf();
             }
@@ -612,6 +870,7 @@ public final class TrackerForegroundService extends Service {
     }
 
     private void postConnectionNotification(String address, boolean connected) {
+        if (!connectionNotificationsEnabled) return;
         try {
             NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (manager == null) return;
@@ -693,6 +952,10 @@ public final class TrackerForegroundService extends Service {
         connections.setDescription("Alerts when a saved tracker connects or unexpectedly disconnects.");
         connections.enableVibration(true);
         manager.createNotificationChannel(connections);
+        NotificationChannel updates = new NotificationChannel(
+                CHANNEL_UPDATES, "Ciao Tracker updates", NotificationManager.IMPORTANCE_DEFAULT);
+        updates.setDescription("Alerts when a newer Ciao Tracker release is available.");
+        manager.createNotificationChannel(updates);
     }
 
     private Notification.Builder notificationBuilder(String channel) {
@@ -810,24 +1073,36 @@ public final class TrackerForegroundService extends Service {
     }
 
     @Override public void onTaskRemoved(Intent rootIntent) {
-        // stopWithTask=false keeps this foreground service alive when the user
-        // removes the Activity from Recents. Reassert foreground state and make
-        // sure every saved tracker still has a reconnect path.
-        if (!desiredAddresses.isEmpty()) {
+        // Users can opt out of keeping BLE connections while the Activity is closed.
+        // Desired addresses remain persisted so opening the app resumes monitoring.
+        if (!keepBackgroundMonitoring) {
+            handler.removeCallbacks(batteryPollRunnable);
+            for (String address : new HashSet<>(reconnectCallbacks.keySet())) cancelReconnect(address);
+            for (String address : new HashSet<>(connectionTimeouts.keySet())) cancelConnectionTimeout(address);
+            if (bridge != null) {
+                try { bridge.disconnectAll(); } catch (Exception ignored) { }
+            }
+            stopPhoneAlarm(false);
+            stopForegroundCompat();
+            stopSelf();
+        } else if (!desiredAddresses.isEmpty()) {
             ensureForeground("Monitoring " + desiredAddresses.size() + " saved tracker(s) in background");
             reconnectDesiredAddresses();
             scheduleBatteryPoll();
+            scheduleBackgroundUpdateCheck();
         }
         super.onTaskRemoved(rootIntent);
     }
 
     @Override public void onDestroy() {
+        if (activeInstance == this) activeInstance = null;
         stopPhoneAlarm(false);
         for (PendingButtonPress pending : pendingButtonPresses.values()) {
             if (pending.timeout != null) handler.removeCallbacks(pending.timeout);
         }
         pendingButtonPresses.clear();
         handler.removeCallbacks(batteryPollRunnable);
+        handler.removeCallbacks(backgroundUpdateCheckRunnable);
         if (bridge != null) {
             try { bridge.disconnectAll(); } catch (Exception ignored) { }
         }

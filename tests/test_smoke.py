@@ -4,12 +4,19 @@ import unittest
 from pathlib import Path
 
 from ciao_tracker.database import TrackerDatabase
-from ciao_tracker.ble_desktop import BATTERY_UUID as BLE_BATTERY_UUID, TX_POWER_UUID, WATCH_UUIDS
 from ciao_tracker.signal_lab import compare_capture_events, describe_capture
 from ciao_tracker.button_events import (
     SINGLE_PRESS_UUID, BATTERY_UUID, BATTERY_SERVICE_UUID,
     ButtonPressSequencer, classify_button_notification, is_battery_notification,
 )
+
+BLE_BATTERY_UUID = BATTERY_UUID
+TX_POWER_UUID = "00002a07-0000-1000-8000-00805f9b34fb"
+WATCH_UUIDS = {
+    SINGLE_PRESS_UUID,
+    "0000ff03-0000-1000-8000-00805f9b34fb",
+    "0000ae02-0000-1000-8000-00805f9b34fb",
+}
 
 
 class TrackerDatabaseTests(unittest.TestCase):

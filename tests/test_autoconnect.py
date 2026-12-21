@@ -119,5 +119,47 @@ class AutoConnectPolicyTests(unittest.TestCase):
         self.assertIn("reconnectDesiredAddresses()", task_removed)
         self.assertIn("STOP MONITORING", service)
 
+    def test_android_background_service_has_custom_options_and_boot_restore(self):
+        from pathlib import Path
+        root = Path(__file__).parents[1]
+        service = (root / "android_src/com/ciaotracker/ble/TrackerForegroundService.java").read_text(encoding="utf-8")
+        receiver = (root / "android_src/com/ciaotracker/ble/TrackerBootReceiver.java").read_text(encoding="utf-8")
+        manifest = (root / "android_manifest_application.xml").read_text(encoding="utf-8")
+        extra = (root / "android_manifest_extra.xml").read_text(encoding="utf-8")
+        for setting in ("KEY_START_AT_BOOT", "KEY_KEEP_BACKGROUND", "KEY_CONNECTION_ALERTS",
+                        "KEY_RECONNECT_MODE", "KEY_BATTERY_POLL_MINUTES"):
+            self.assertIn(setting, service)
+        self.assertIn("setServiceOptions", service)
+        self.assertIn("KEY_AUTO_UPDATE_CHECKS", service)
+        self.assertIn("checkForUpdatesInBackground", service)
+        self.assertIn("scheduleBackgroundUpdateCheck", service)
+        self.assertIn("ACTION_BOOT_RESTORE", receiver)
+        self.assertIn("startForegroundService", receiver)
+        self.assertIn("TrackerBootReceiver", manifest)
+        self.assertIn("RECEIVE_BOOT_COMPLETED", extra)
+
+    def test_update_notification_has_ignore_and_install_actions(self):
+        from pathlib import Path
+        root = Path(__file__).parents[1]
+        service = (root / "android_src/com/ciaotracker/ble/TrackerForegroundService.java").read_text(encoding="utf-8")
+        manager = (root / "ciao_tracker/ble_android.py").read_text(encoding="utf-8")
+        app = (root / "main.py").read_text(encoding="utf-8")
+        self.assertIn("notifyUpdateAvailable", service)
+        self.assertIn("IGNORE VERSION", service)
+        self.assertIn('"INSTALL"', service)
+        self.assertIn("getIgnoredUpdateVersion", manager)
+        self.assertIn("notify_update_available", app)
+        self.assertIn("consume_pending_update_install", app)
+
+    def test_feature_ideas_are_submitted_through_github_and_collected(self):
+        from pathlib import Path
+        root = Path(__file__).parents[1]
+        helper = (root / "ciao_tracker/feature_suggestions.py").read_text(encoding="utf-8")
+        workflow = (root / ".github/workflows/collect-feature-ideas.yml").read_text(encoding="utf-8")
+        self.assertIn("build_feature_suggestion_url", helper)
+        self.assertIn("issues/new", helper)
+        self.assertIn("ideas.txt", workflow)
+        self.assertIn("createOrUpdateFileContents", workflow)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

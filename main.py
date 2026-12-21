@@ -11,6 +11,7 @@ import logging
 
 from ciao_tracker.github_updater import (APP_VERSION, check_latest_release, is_newer_version,
     open_release_url, start_apk_download, poll_apk_download, launch_apk_installer)
+from ciao_tracker.feature_suggestions import build_feature_suggestion_url
 
 from kivy.app import App
 from kivy.clock import Clock
@@ -255,8 +256,9 @@ class CiaoTrackerApp(App):
             self.ble.set_find_phone_enabled(self.db.setting("find_phone_alerts", "on").lower() == "on")
             self.ble.set_battery_alerts(int(self.db.setting("low_battery_threshold", "20")),
                                         self.db.setting("low_battery_alerts", "on").lower() == "on")
+            self._apply_service_settings(refresh_running=False)
         except Exception:
-            pass
+            logging.exception("Could not initialize Android service preferences")
         self.gps = LocationProvider(
             self._gps_update_from_thread,
             self._gps_status_from_thread,
@@ -299,6 +301,9 @@ class CiaoTrackerApp(App):
         self._update_check_running = False
         self._latest_release_url = None
         self._latest_release_version = None
+        self._latest_apk_url = None
+        self._latest_apk_name = None
+        self._latest_release_page_url = None
         self._update_status_text = (
             f"Installed version {APP_VERSION}. Automatic update checks are "
             f"{'ON' if self._auto_update_enabled() else 'OFF'}."
@@ -306,6 +311,11 @@ class CiaoTrackerApp(App):
         self.map_location_label = None
         self.gps_autostart_toggle = None
         self.auto_update_toggle = None
+        self.startup_service_toggle = None
+        self.background_keep_toggle = None
+        self.connection_alerts_toggle = None
+        self.reconnect_mode_toggle = None
+        self.battery_poll_toggle = None
         self._camera_index = 0
         self._camera_capture_path = self.data_dir / "photos"
         self._camera_capture_path.mkdir(parents=True, exist_ok=True)
@@ -380,6 +390,8 @@ class CiaoTrackerApp(App):
         # Public-release checks are network-only and run on a worker thread.
         # The default is once per day; a Settings switch can disable them.
         Clock.schedule_once(self._startup_auto_update_check, 4.0)
+        if self.is_android:
+            Clock.schedule_once(lambda _dt: self._consume_update_install_request(), 1.5)
         self._auto_update_interval_event = Clock.schedule_interval(
             self._periodic_auto_update_check, 3600.0
         )
@@ -1306,12 +1318,35 @@ class CiaoTrackerApp(App):
         tutorial.add_widget(RoundedButton("OPEN INTERACTIVE TUTORIAL", self.show_tutorial, tone="primary", height=dp(42), font_size=sp(10)))
         layout.add_widget(tutorial)
 
-        background = Panel(orientation="vertical", size_hint_y=None, height=dp(116), fill=PANEL)
-        background.add_widget(ui_label("BACKGROUND TRACKER MONITORING", size=sp(13), bold=True, height=dp(25)))
+        background = Panel(orientation="vertical", size_hint_y=None, height=dp(235), fill=PANEL)
+        background.add_widget(ui_label("BACKGROUND SERVICE OPTIONS", size=sp(13), bold=True, height=dp(25)))
         background.add_widget(ui_label(
-            "Saved, unpaused trackers connect automatically at startup. Android's native connected-device "
-            "foreground service keeps monitoring and reconnects them while this screen is closed.",
-            size=sp(9), color=MUTED, height=dp(43)))
+            "Choose what the native Android service does when the app is closed or the phone restarts.",
+            size=sp(9), color=MUTED, height=dp(31)))
+        service_grid = GridLayout(cols=2, size_hint_y=None, height=dp(126), spacing=dp(6))
+        self.startup_service_toggle = RoundedButton(
+            self._startup_service_text(), self._toggle_start_service_on_boot,
+            tone="success" if self._start_service_on_boot() else "secondary",
+            height=dp(38), font_size=sp(8))
+        self.background_keep_toggle = RoundedButton(
+            self._background_keep_text(), self._toggle_keep_background,
+            tone="success" if self._keep_background_monitoring() else "secondary",
+            height=dp(38), font_size=sp(8))
+        self.connection_alerts_toggle = RoundedButton(
+            self._connection_alerts_text(), self._toggle_connection_alerts,
+            tone="success" if self._connection_alerts_enabled() else "secondary",
+            height=dp(38), font_size=sp(8))
+        self.reconnect_mode_toggle = RoundedButton(
+            self._reconnect_mode_text(), self._cycle_reconnect_mode,
+            tone="secondary", height=dp(38), font_size=sp(8))
+        self.battery_poll_toggle = RoundedButton(
+            self._battery_poll_text(), self._cycle_battery_poll,
+            tone="secondary", height=dp(38), font_size=sp(8))
+        for control in (self.startup_service_toggle, self.background_keep_toggle,
+                        self.connection_alerts_toggle, self.reconnect_mode_toggle,
+                        self.battery_poll_toggle):
+            service_grid.add_widget(control)
+        background.add_widget(service_grid)
         background.add_widget(RoundedButton("DISCONNECT ALL / STOP MONITORING",
                                             self._disconnect_all_trackers, tone="danger",
                                             height=dp(38), font_size=sp(9)))
@@ -1461,7 +1496,7 @@ class CiaoTrackerApp(App):
         latest_version = getattr(self, "_latest_release_version", None)
         latest_url = getattr(self, "_latest_release_url", None)
         download_label = (
-            "DOWNLOAD UPDATE"
+            ("DOWNLOAD UPDATE" if self._latest_apk_url else "OPEN RELEASE PAGE")
             if latest_version and is_newer_version(latest_version, APP_VERSION)
             else "OPEN RELEASE PAGE"
         )
@@ -1478,6 +1513,16 @@ class CiaoTrackerApp(App):
             height=dp(36), font_size=sp(9))
         updater.add_widget(self.auto_update_toggle)
         layout.add_widget(updater)
+
+        feature_panel = Panel(orientation="vertical", size_hint_y=None, height=dp(105), fill=PANEL)
+        feature_panel.add_widget(ui_label("FEATURE IDEAS", size=sp(13), bold=True, height=dp(25)))
+        feature_panel.add_widget(ui_label(
+            "Ideas are submitted as GitHub issues and copied into ideas.txt for review. This repository is public, so do not include private information.",
+            size=sp(9), color=MUTED, height=dp(35)))
+        feature_panel.add_widget(RoundedButton(
+            "SUGGEST A FEATURE", self._show_feature_suggestion,
+            tone="primary", height=dp(38), font_size=sp(9)))
+        layout.add_widget(feature_panel)
 
         about = Panel(orientation="vertical", size_hint_y=None, height=dp(100), fill=PANEL_ALT)
         about.add_widget(ui_label(f"CIAO TRACKER  •  VERSION {APP_VERSION}", size=sp(12), bold=True, height=dp(24)))
@@ -1499,6 +1544,7 @@ class CiaoTrackerApp(App):
     def _toggle_auto_update_checks(self, *_):
         enabled = not self._auto_update_enabled()
         self.db.set_setting("auto_update_checks", "on" if enabled else "off")
+        self._apply_service_settings()
         button = getattr(self, "auto_update_toggle", None)
         if button is not None:
             button.text = self._auto_update_toggle_text()
@@ -1561,16 +1607,30 @@ class CiaoTrackerApp(App):
                         download_button.disabled = True
                     return
 
-                self._latest_release_url = release.get("apk_url") or release.get("release_url")
+                self._latest_apk_url = release.get("apk_url") or None
+                self._latest_apk_name = release.get("apk_name") or None
+                self._latest_release_page_url = release.get("release_url")
+                self._latest_release_url = self._latest_apk_url or self._latest_release_page_url
                 self._latest_release_version = release.get("version", "unknown")
                 latest = self._latest_release_version
                 if is_newer_version(latest, APP_VERSION):
                     message = (
-                        f"Update available: {latest}. Download the APK when ready; "
-                        "Android will ask you to approve installation."
+                        f"Update available: {latest}. The notification lets you install the APK or open the release page, or ignore this version. "
+                        "Android will still ask you to approve installation."
                     )
+                    if self.is_android:
+                        try:
+                            ignored = self.ble.ignored_update_version()
+                            if ignored != latest:
+                                self.ble.notify_update_available(
+                                    latest, self._latest_apk_url or "",
+                                    self._latest_apk_name or "",
+                                    self._latest_release_page_url or "",
+                                )
+                        except Exception:
+                            logging.exception("Could not post native update notification")
                     if download_button is not None:
-                        download_button.text = "DOWNLOAD UPDATE"
+                        download_button.text = "DOWNLOAD UPDATE" if self._latest_apk_url else "OPEN RELEASE PAGE"
                         download_button.disabled = not bool(self._latest_release_url)
                     self._set_update_status(message)
                     self._set_status(f"Ciao Tracker update {latest} is available")
@@ -1587,21 +1647,23 @@ class CiaoTrackerApp(App):
         threading.Thread(target=worker, name="github-update-check", daemon=True).start()
 
     def _open_github_update(self, *_):
-        url = getattr(self, "_latest_release_url", None)
+        apk_url = getattr(self, "_latest_apk_url", None)
+        url = apk_url or getattr(self, "_latest_release_url", None)
         if not url:
             self._popup("No update link", "Check GitHub for updates first.")
             return
         try:
-            if self.is_android and url.lower().split("?", 1)[0].endswith(".apk"):
+            if self.is_android and apk_url and apk_url.lower().split("?", 1)[0].endswith(".apk"):
                 version = getattr(self, "_latest_release_version", "update")
-                download_id = start_apk_download(url, f"ciao-tracker-{version}.apk")
+                filename = getattr(self, "_latest_apk_name", None) or f"ciao-tracker-{version}.apk"
+                download_id = start_apk_download(apk_url, filename)
                 self._active_update_download_id = download_id
-                self.update_status_label.text = "Downloading update. Android's installer will open when it finishes."
+                self._set_update_status("Downloading update. Android's installer will open when it finishes.")
                 if getattr(self, "_update_download_event", None) is not None:
                     self._update_download_event.cancel()
                 self._update_download_event = Clock.schedule_interval(self._poll_github_update_download, 1.0)
             else:
-                open_release_url(url)
+                open_release_url(getattr(self, "_latest_release_page_url", None) or url)
         except Exception as exc:
             self._popup("Could not start update", str(exc))
 
@@ -1616,18 +1678,18 @@ class CiaoTrackerApp(App):
             if state["status"] == "complete":
                 self._active_update_download_id = None
                 self._update_download_event = None
-                self.update_status_label.text = "Download complete. Android will ask you to confirm installation."
+                self._set_update_status("Download complete. Android will ask you to confirm installation.")
                 launch_apk_installer(state["uri"])
                 return False
             self._active_update_download_id = None
             self._update_download_event = None
-            self.update_status_label.text = "APK download did not complete."
+            self._set_update_status("APK download did not complete.")
             self._popup("Update download failed", f"Download status: {state.get('status')} (reason {state.get('reason', 'unknown')}).")
             return False
         except Exception as exc:
             self._active_update_download_id = None
             self._update_download_event = None
-            self.update_status_label.text = "Could not open the Android installer."
+            self._set_update_status("Could not open the Android installer.")
             self._popup("Update installer error", str(exc))
             return False
 
@@ -1778,6 +1840,162 @@ class CiaoTrackerApp(App):
     def _rebuild_current_tab(self):
         # Refresh visible readings without touching connection state or BLE worker state.
         self.show_tab(self.current_tab)
+
+    def _service_setting_enabled(self, key: str, default: str = "on") -> bool:
+        return self.db.setting(key, default).lower() == "on"
+
+    def _start_service_on_boot(self) -> bool:
+        return self._service_setting_enabled("start_service_at_boot", "off")
+
+    def _keep_background_monitoring(self) -> bool:
+        return self._service_setting_enabled("keep_monitoring_after_close", "on")
+
+    def _connection_alerts_enabled(self) -> bool:
+        return self._service_setting_enabled("connection_notifications", "on")
+
+    def _startup_service_text(self):
+        return "START AT PHONE BOOT: " + ("ON" if self._start_service_on_boot() else "OFF")
+
+    def _background_keep_text(self):
+        return "KEEP SERVICE AFTER CLOSE: " + ("ON" if self._keep_background_monitoring() else "OFF")
+
+    def _connection_alerts_text(self):
+        return "CONNECTION ALERTS: " + ("ON" if self._connection_alerts_enabled() else "OFF")
+
+    def _reconnect_mode_text(self):
+        mode = self.db.setting("reconnect_mode", "balanced").lower()
+        return "RECONNECT: " + ("FAST" if mode == "fast" else "BALANCED")
+
+    def _battery_poll_text(self):
+        minutes = int(self.db.setting("battery_poll_minutes", "30"))
+        return f"BATTERY CHECK: {minutes} MIN"
+
+    def _apply_service_settings(self, refresh_running=True):
+        if not self.is_android or not hasattr(self.ble, "set_service_options"):
+            return False
+        try:
+            return self.ble.set_service_options(
+                start_at_boot=self._start_service_on_boot(),
+                keep_background=self._keep_background_monitoring(),
+                connection_alerts=self._connection_alerts_enabled(),
+                reconnect_mode=self.db.setting("reconnect_mode", "balanced"),
+                battery_poll_minutes=int(self.db.setting("battery_poll_minutes", "30")),
+                auto_update_checks=self._auto_update_enabled(),
+            )
+        except Exception:
+            logging.exception("Could not save background service preferences")
+            return False
+
+    @staticmethod
+    def _restyle_option_button(button, enabled):
+        if button is None:
+            return
+        button.tone = "success" if enabled else "secondary"
+        button._base = button._tone_colors[button.tone]
+        button._redraw()
+
+    def _refresh_service_option_buttons(self):
+        options = (
+            (getattr(self, "startup_service_toggle", None), self._startup_service_text(),
+             self._start_service_on_boot()),
+            (getattr(self, "background_keep_toggle", None), self._background_keep_text(),
+             self._keep_background_monitoring()),
+            (getattr(self, "connection_alerts_toggle", None), self._connection_alerts_text(),
+             self._connection_alerts_enabled()),
+            (getattr(self, "reconnect_mode_toggle", None), self._reconnect_mode_text(),
+             self.db.setting("reconnect_mode", "balanced").lower() == "fast"),
+            (getattr(self, "battery_poll_toggle", None), self._battery_poll_text(), False),
+        )
+        for button, label, enabled in options:
+            if button is not None:
+                button.text = label
+                self._restyle_option_button(button, enabled)
+
+    def _toggle_service_option(self, key, current, enabled_message, disabled_message):
+        enabled = not current()
+        self.db.set_setting(key, "on" if enabled else "off")
+        self._apply_service_settings()
+        self._refresh_service_option_buttons()
+        self._set_status(enabled_message if enabled else disabled_message)
+
+    def _toggle_start_service_on_boot(self, *_):
+        self._toggle_service_option(
+            "start_service_at_boot", self._start_service_on_boot,
+            "Ciao Tracker will restore saved trackers after phone startup.",
+            "Automatic service startup after phone restart is disabled.",
+        )
+
+    def _toggle_keep_background(self, *_):
+        self._toggle_service_option(
+            "keep_monitoring_after_close", self._keep_background_monitoring,
+            "Monitoring will continue when you swipe the app away.",
+            "Monitoring will stop when you swipe the app away; opening Ciao Tracker resumes saved trackers.",
+        )
+
+    def _toggle_connection_alerts(self, *_):
+        self._toggle_service_option(
+            "connection_notifications", self._connection_alerts_enabled,
+            "Tracker connect/disconnect notifications enabled.",
+            "Tracker connect/disconnect notifications disabled.",
+        )
+
+    def _cycle_reconnect_mode(self, *_):
+        current = self.db.setting("reconnect_mode", "balanced").lower()
+        new_mode = "fast" if current != "fast" else "balanced"
+        self.db.set_setting("reconnect_mode", new_mode)
+        self._apply_service_settings()
+        self._refresh_service_option_buttons()
+        self._set_status("Reconnect mode: " + new_mode)
+
+    def _cycle_battery_poll(self, *_):
+        try:
+            current = int(self.db.setting("battery_poll_minutes", "30"))
+        except (TypeError, ValueError):
+            current = 30
+        new_minutes = {15: 30, 30: 60, 60: 15}.get(current, 30)
+        self.db.set_setting("battery_poll_minutes", new_minutes)
+        self._apply_service_settings()
+        self._refresh_service_option_buttons()
+        self._set_status(f"Background battery checks every {new_minutes} minutes")
+
+    def _show_feature_suggestion(self, *_):
+        body = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(9))
+        body.add_widget(ui_label("SHARE AN IDEA", size=sp(14), bold=True, height=dp(28)))
+        title_input = TextInput(
+            hint_text="Short idea title", multiline=False, size_hint_y=None,
+            height=dp(44), font_size=sp(12), foreground_color=TEXT,
+            hint_text_color=MUTED, cursor_color=ACCENT,
+            background_normal="", background_active="",
+            background_color=PANEL_ALT, padding=(dp(10), dp(10)),
+        )
+        detail_input = TextInput(
+            hint_text="Describe the feature and what it would improve…",
+            multiline=True, size_hint_y=1, font_size=sp(12),
+            foreground_color=TEXT, hint_text_color=MUTED, cursor_color=ACCENT,
+            background_normal="", background_active="",
+            background_color=PANEL_ALT, padding=(dp(10), dp(10)),
+        )
+        body.add_widget(title_input)
+        body.add_widget(detail_input)
+        popup = Popup(title="Suggest a feature", content=body,
+                      size_hint=(0.94, 0.74), auto_dismiss=True)
+        actions = GridLayout(cols=2, size_hint_y=None, height=dp(43), spacing=dp(8))
+
+        def open_github(*_):
+            try:
+                url = build_feature_suggestion_url(title_input.text, detail_input.text)
+                open_release_url(url)
+                popup.dismiss()
+                self._set_status("Feature idea opened in GitHub. Review it and press Submit new issue to save it.")
+            except Exception as exc:
+                self._popup("Feature idea not submitted", str(exc))
+
+        actions.add_widget(RoundedButton("CANCEL", lambda *_: popup.dismiss(),
+                                         tone="quiet", height=dp(42), font_size=sp(9)))
+        actions.add_widget(RoundedButton("CONTINUE TO GITHUB", open_github,
+                                         tone="primary", height=dp(42), font_size=sp(9)))
+        body.add_widget(actions)
+        popup.open()
 
     def _gps_autostart_text(self):
         enabled = self.db.setting("gps_auto_start", "off").lower() == "on"
@@ -2431,13 +2649,29 @@ class CiaoTrackerApp(App):
         try:
             if self.is_android:
                 self.ble.resume()
+                self._consume_update_install_request()
         except Exception:
-            pass
+            logging.exception("Could not resume Android update request")
         try:
             self._startup_auto_update_check(0)
         except Exception:
             pass
         return True
+
+    def _consume_update_install_request(self):
+        consume = getattr(self.ble, "consume_pending_update_install", None)
+        if not callable(consume):
+            return
+        request = consume()
+        if not request:
+            return
+        self._latest_release_version = request.get("version") or self._latest_release_version
+        self._latest_apk_url = request.get("url") or None
+        self._latest_apk_name = request.get("apk_name") or None
+        self._latest_release_page_url = request.get("release_url") or request.get("url")
+        self._latest_release_url = self._latest_apk_url or self._latest_release_page_url
+        self._set_update_status("Starting the update you selected from the notification…")
+        Clock.schedule_once(self._open_github_update, 0.4)
 
     def _disconnect_all_trackers(self, *_):
         try:

@@ -1,4 +1,11 @@
-# Ciao iSearching Tracker — V1.11.0
+# Ciao iSearching Tracker — V1.12.0
+
+## V1.12.0 update notifications, feature ideas and service controls
+
+- New-version notifications include **INSTALL** and **IGNORE VERSION** actions. Ignored versions are remembered, and installation still uses Android's confirmation screen.
+- Feature suggestions open a prefilled GitHub issue. After you submit it, repository automation adds the idea and issue link to `ideas.txt`.
+- Added settings for startup after device reboot, continuing monitoring after closing the app, connection notifications, fast/balanced reconnect, and battery polling interval.
+- While monitoring saved trackers, the native service checks for app updates about every 12 hours and can show the same install/ignore notification without the app screen open.
 
 ## V1.11.0 Android-only app and persistent background monitoring
 
@@ -89,7 +96,6 @@ A portrait-first Android Kivy application for Ciao Tech / iSearching-compatible 
 
 - Saved trackers now reconnect automatically when they are detected nearby.
 - Android starts connections for saved, unpaused trackers when the app opens; the native foreground service persists the desired device addresses and retries after a disconnect, including while the app is backgrounded.
-- Windows keeps a low-duty scan running while the app is open when saved trackers are disconnected, and connects only to exact addresses already in the saved tracker list.
 - Adding a newly discovered tracker starts its first connection automatically.
 - PAUSE opts an individual tracker out of auto-connect. RESUME re-enables automatic connection. A manual DISCONNECT suspends auto-connect for that tracker for the current app session; pressing CONNECT resumes it.
 - Unknown nearby devices are never auto-connected or paired.
@@ -99,7 +105,6 @@ A portrait-first Android Kivy application for Ciao Tech / iSearching-compatible 
 - Corrected the tracker's button mapping: **FFE1 is the physical button notification**. A double press is detected by receiving two FFE1 notifications from the same tracker within 450 ms.
 - Corrected **2A19 to battery-only**. It is the standard Battery Level characteristic under service 180F and is never treated as a button event.
 - Android's native foreground service performs the same timed FFE1 gesture detection, so Find My Phone continues to work while the Kivy screen is in the background.
-- Windows uses the same 450 ms gesture window. The first press is held briefly so the app can decide whether it was a single or double press before firing the camera shutter.
 - Preserved the actual parent GATT service UUID for every characteristic and notification so standard Battery Level and vendor events remain distinct.
 - Continued the portrait/full-screen Android layout, fixed bottom navigation, larger phone touch targets, inline connection status and scan/stop controls.
 - Preserved low-battery alert thresholds, one-alert-per-low-battery-episode behavior, existing SQLite history and V1.x database migration.
@@ -140,38 +145,6 @@ Android requires a persistent foreground-service notification while the service 
 
 A foreground service is not a guarantee against force-stop, revoked permissions, Bluetooth being disabled, battery-saver policies or device-manufacturer process restrictions. The service must be tested on the actual phone. Current Android guidance recommends a `connectedDevice` foreground service for long-lived BLE connections and requires the matching manifest service type and permission on Android 14 and later. See [Android BLE background communication](https://developer.android.com/develop/connectivity/bluetooth/ble/background) and [foreground-service types](https://developer.android.com/develop/background-work/services/fgs/service-types).
 
-## Windows setup
-
-Recommended: 64-bit Python 3.12 on Windows 10/11.
-
-1. Extract the complete project folder.
-2. Double-click `run_windows.bat`.
-3. The launcher creates `.venv`, installs dependencies and adds OpenCV camera support if needed.
-4. Turn on Windows Bluetooth and keep the tracker nearby.
-5. Select **Tags → Scan Nearby → Add**. The saved tracker connects automatically; keep the app running while Windows monitors for it.
-6. Open **Camera** and enable Wireless Shutter. One button press takes a photo after the click-recognition window.
-7. Press the tracker twice quickly to test Find My Phone while the desktop app is running.
-
-Windows does not have the Android foreground service. It can test the interface, BLE communication, camera, history and button timing while the app is open.
-
-Run the no-hardware tests:
-
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
-
-Manual environment setup:
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip wheel
-python -m pip install -r requirements.txt
-python main.py
-```
-
-If PowerShell blocks activation, use `run_windows.bat` instead.
-
 ## Android APK build (recommended: GitHub Actions)
 
 Use the included cloud workflow instead of building inside WSL on a low-storage PC.
@@ -181,7 +154,7 @@ and uploads the APK and build log as an artifact.
 
 See [GITHUB_BUILD_GUIDE.md](GITHUB_BUILD_GUIDE.md) for complete instructions to create
 a private GitHub repository, publish this project, start the workflow, and download
-the APK. No WSL, Android SDK, or NDK needs to be installed on the Windows PC.
+the APK. No WSL, Android SDK, or NDK needs to be installed on the computer.
 
 The cloud build uses python-for-android `develop`, matching Python/host-Python 3.14.2,
 Android API 36, NDK 28c, and `arm64-v8a` only to reduce disk use. Most newer Android
@@ -210,7 +183,7 @@ still require installation and testing on the actual device.
 - Default threshold: 20% (configurable from 1% to 50%).
 - One alert per low-battery episode.
 - Alert state rearms after the battery reaches threshold + 5 percentage points.
-- Android can post a native notification while the app screen is backgrounded. Windows uses an operating-system notification attempt and an in-app status message.
+- Android can post a native notification while the app screen is backgrounded. 
 
 ## Data and project layout
 
@@ -221,7 +194,6 @@ Ciao_iSearching_Tracker_v1_8/
 ├── main.py
 ├── ciao_tracker/
 │   ├── ble_android.py
-│   ├── ble_desktop.py
 │   ├── ble_manager.py
 │   ├── button_events.py
 │   ├── database.py
@@ -237,7 +209,7 @@ Ciao_iSearching_Tracker_v1_8/
 ├── android_manifest_extra.xml
 ├── buildozer.spec
 ├── requirements.txt
-└── run_windows.bat
+└── ideas.txt
 ```
 
 SQLite tables keep tracker records, sightings, raw notifications, button capture sessions, button capture events, readable GATT values and settings. All notification records include the characteristic UUID, parent service UUID, received time and raw payload.
@@ -254,7 +226,7 @@ SQLite tables keep tracker records, sightings, raw notifications, button capture
 
 This project now includes `.github/workflows/android.yml`. It builds the debug APK
 on a GitHub-hosted Ubuntu runner and uploads the result as an Actions artifact, so
-the local Windows/WSL disk does not need to hold the Android SDK, NDK, or build tree.
+the local computer does not need to hold the Android SDK, NDK, or build tree.
 
 See [GITHUB_BUILD_GUIDE.md](GITHUB_BUILD_GUIDE.md) for repository setup, starting a
 cloud build, downloading the APK, and troubleshooting. The cloud build targets

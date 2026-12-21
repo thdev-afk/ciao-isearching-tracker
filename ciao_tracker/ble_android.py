@@ -195,6 +195,60 @@ class AndroidBLEManager:
             encoded = self._pending_battery_alerts[0] + (1000 if enabled else 0)
             self._command(self.ACTION_SET_BATTERY_ALERTS, value=encoded)
 
+    def set_service_options(self, *, start_at_boot: bool, keep_background: bool,
+                            connection_alerts: bool, reconnect_mode: str,
+                            battery_poll_minutes: int, auto_update_checks: bool = True):
+        """Persist Android-only background service customization options."""
+        try:
+            self.service.setServiceOptions(
+                self.activity, bool(start_at_boot), bool(keep_background),
+                bool(connection_alerts),
+                "fast" if str(reconnect_mode).lower() == "fast" else "balanced",
+                max(5, min(120, int(battery_poll_minutes))),
+                bool(auto_update_checks),
+            )
+            return True
+        except Exception as exc:
+            self._send("error", message=f"Could not apply background service settings: {exc}")
+            return False
+
+    def notify_update_available(self, version: str, apk_url: str = "",
+                                apk_name: str = "", release_url: str = ""):
+        """Post an Android notification with Ignore Version and Install actions."""
+        try:
+            self.service.notifyUpdateAvailable(
+                self.activity, str(version), str(apk_url or ""),
+                str(apk_name or ""), str(release_url or ""),
+            )
+            return True
+        except Exception as exc:
+            self._send("error", message=f"Could not show the update notification: {exc}")
+            return False
+
+    def ignored_update_version(self) -> str:
+        try:
+            return str(self.service.getIgnoredUpdateVersion(self.activity) or "")
+        except Exception:
+            return ""
+
+    def consume_pending_update_install(self):
+        """Read the install request placed on the Activity by the update notification."""
+        try:
+            intent = self.activity.getIntent()
+            if not intent or not intent.getBooleanExtra("ciao_update_install", False):
+                return None
+            result = {
+                "version": str(intent.getStringExtra("ciao_update_version") or ""),
+                "url": str(intent.getStringExtra("ciao_update_url") or ""),
+                "apk_name": str(intent.getStringExtra("ciao_update_apk_name") or ""),
+                "release_url": str(intent.getStringExtra("ciao_update_release_url") or ""),
+            }
+            intent.removeExtra("ciao_update_install")
+            self.activity.setIntent(intent)
+            return result if result["url"] else None
+        except Exception:
+            return None
+
     def shutdown(self):
         """Detach the UI poller without disconnecting the persistent service."""
         self._detached = True

@@ -3,3 +3,11 @@
     android:exported="false"
     android:stopWithTask="false"
     android:foregroundServiceType="connectedDevice" />
+<receiver
+    android:name="com.ciaotracker.ble.TrackerBootReceiver"
+    android:enabled="true"
+    android:exported="false">
+    <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+    </intent-filter>
+</receiver>

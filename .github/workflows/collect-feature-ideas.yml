@@ -1,0 +1,67 @@
+name: Collect feature suggestions
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  contents: write
+  issues: read
+
+concurrency:
+  group: collect-feature-ideas
+  cancel-in-progress: false
+
+jobs:
+  append-idea:
+    if: startsWith(github.event.issue.title, '[Feature Idea]')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Append submitted idea to ideas.txt
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const path = "ideas.txt";
+            const marker = `<!-- source-issue:${issue.number} -->`;
+            let existing = "";
+            let sha;
+            try {
+              const file = await github.rest.repos.getContent({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                path,
+              });
+              if (Array.isArray(file.data) || file.data.type !== "file") {
+                throw new Error("ideas.txt is not a file");
+              }
+              existing = Buffer.from(file.data.content, "base64").toString("utf8");
+              sha = file.data.sha;
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+            if (existing.includes(marker)) {
+              core.info(`Issue #${issue.number} was already added.`);
+              return;
+            }
+            const entry = [
+              "",
+              `## #${issue.number} — ${issue.title}`,
+              "",
+              issue.body || "(No description was supplied.)",
+              "",
+              `Source: ${issue.html_url}`,
+              "",
+              marker,
+              "",
+            ].join("\n");
+            const next = (existing || "Ciao Tracker feature ideas\n") + entry;
+            await github.rest.repos.createOrUpdateFileContents({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              path,
+              message: `Add feature idea from issue #${issue.number}`,
+              content: Buffer.from(next, "utf8").toString("base64"),
+              ...(sha ? { sha } : {}),
+            });
+            core.info(`Added issue #${issue.number} to ideas.txt.`);

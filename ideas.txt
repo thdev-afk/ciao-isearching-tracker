@@ -1,0 +1,4 @@
+Ciao Tracker feature ideas
+
+New suggestions submitted through the app are added below after the GitHub issue is submitted and the repository automation processes it.
+
