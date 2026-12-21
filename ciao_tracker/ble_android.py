@@ -64,13 +64,21 @@ class AndroidBLEManager:
             if not raw or raw == "[]":
                 return True
             events = json.loads(raw)
-            for event in events:
-                if not isinstance(event, dict):
-                    continue
+            if not isinstance(events, list):
+                raise ValueError("Android Bluetooth service returned an invalid event list.")
+        except Exception as exc:
+            # Do not let a transient JNI/JSON problem escape the Kivy Clock callback.
+            self._send("service_poll_error", message=str(exc))
+            return True
+
+        for event in events:
+            if not isinstance(event, dict):
+                continue
+            try:
                 if "value_hex" in event:
                     try:
                         event["value"] = bytes.fromhex(str(event.pop("value_hex")))
-                    except ValueError:
+                    except (TypeError, ValueError):
                         event["value"] = b""
                 if "services_text" in event:
                     rows = []
@@ -89,14 +97,20 @@ class AndroidBLEManager:
                                      "properties": props})
                     event["characteristics"] = rows
                 self.emit(event)
-        except Exception as exc:
-            # Avoid emitting a popup-worthy flood if the service is not ready yet.
-            self._send("service_poll_error", message=str(exc))
+            except Exception as exc:
+                self._send("service_poll_error", message=f"Could not process a Bluetooth event: {exc}")
         return True
 
     def start_scan(self, seconds: int = 10):
-        self._send("scan_started", seconds=int(seconds))
-        self._command(self.ACTION_SCAN, value=max(3, min(30, int(seconds))))
+        try:
+            duration = max(3, min(30, int(seconds)))
+            self._send("scan_started", seconds=duration)
+            self._command(self.ACTION_SCAN, value=duration)
+            return True
+        except Exception as exc:
+            self._send("error", message=f"Nearby scan could not be started: {exc}")
+            self._send("scan_finished")
+            return False
 
     def stop_scan(self):
         self._command(self.ACTION_SCAN_STOP)
