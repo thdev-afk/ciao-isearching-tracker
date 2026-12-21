@@ -17,7 +17,7 @@ LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases
 
 
 def _version_tuple(value: str) -> tuple[int, ...]:
-    match = re.search(r"\\d+(?:\\.\\d+)*", str(value or ""))
+    match = re.search(r"\d+(?:\.\d+)*", str(value or ""))
     if not match:
         return (0,)
     return tuple(int(part) for part in match.group(0).split("."))
