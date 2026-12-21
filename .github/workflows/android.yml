@@ -1,4 +1,4 @@
-name: Build Ciao Tracker V1.8.2 Android APK
+name: Build Ciao Tracker V1.8.3 Android APK
 
 on:
   push:
@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: ciao-android-${{ github.ref }}
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build V1.8.2 debug APK (ARM64)
+    name: Build V1.8.3 debug APK (ARM64)
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -143,6 +143,36 @@ jobs:
           buildozer --version
           python --version
 
+      - name: Prepare python-for-android ThorVG PNG loader workaround
+        shell: bash
+        run: |
+          set -euxo pipefail
+          P4A_DIR="$PWD/.buildozer/android/platform/python-for-android"
+          mkdir -p "$(dirname "$P4A_DIR")"
+          if [[ ! -d "$P4A_DIR/.git" ]]; then
+            git clone --depth 1 --branch develop https://github.com/kivy/python-for-android.git "$P4A_DIR"
+          fi
+          RECIPE="$P4A_DIR/pythonforandroid/recipes/libthorvg/__init__.py"
+          test -f "$RECIPE"
+          # Force ThorVG's bundled/static image-loader implementations. The
+          # current P4A external PNG loader links against png16 but the Android
+          # build currently leaves png_image_* unresolved in libthorvg-1.so.
+          python - "$RECIPE" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(sys.argv[1])
+          source = path.read_text()
+          marker = '"-Dstatic=true"'
+          if marker not in source:
+              needle = '"-Dsimd=true",'
+              if needle not in source:
+                  raise SystemExit("Could not find ThorVG config_otps insertion point")
+              source = source.replace(needle, needle + '\n        ' + marker + ',', 1)
+              path.write_text(source)
+          if marker not in path.read_text():
+              raise SystemExit("ThorVG static-loader option was not applied")
+          print("ThorVG configured to use bundled static image loaders.")
+          PY
+
       - name: Validate Android build configuration
         shell: bash
         run: |
@@ -182,6 +212,19 @@ jobs:
           find .buildozer/android/platform/build-arm64-v8a \
             -type f \( -name 'libSDL2_mixer.so' -o -name 'libSDL2_ttf.so' -o -name 'libSDL2.so' \) \
             -print 2>/dev/null | head -80 || true
+
+      - name: Publish APK as a GitHub Release
+        if: success() && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.8.3
+          name: Ciao Tracker v1.8.3
+          body: |
+            Android debug APK for Ciao Tracker.
+            Install manually and approve Android's package installer prompt.
+          files: bin/*.apk
+          fail_on_unmatched_files: true
+          make_latest: true
 
       - name: Upload APK and build log
         if: always()
