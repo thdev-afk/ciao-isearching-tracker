@@ -67,7 +67,7 @@ public final class BluetoothBridge {
     }
 
     private final Context context;
-    private final BluetoothAdapter adapter;
+    private BluetoothAdapter adapter;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Map<String, BluetoothGatt> gatts = new ConcurrentHashMap<>();
     private final Map<String, Queue<Runnable>> operationQueues = new ConcurrentHashMap<>();
@@ -92,15 +92,35 @@ public final class BluetoothBridge {
         this.scanner = null;
     }
 
+    private synchronized BluetoothAdapter getAdapterSafely() {
+        if (adapter != null) return adapter;
+        try {
+            BluetoothManager manager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
+            adapter = manager == null ? null : manager.getAdapter();
+        } catch (SecurityException ex) {
+            // The bridge may be created before the first-launch permission flow.
+            // Retry adapter lookup the next time a Bluetooth action is requested.
+            return null;
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        return adapter;
+    }
+
     public boolean isAvailable() {
-        try { return adapter != null && adapter.isEnabled(); }
-        catch (SecurityException ex) { return false; }
+        try {
+            BluetoothAdapter current = getAdapterSafely();
+            return current != null && current.isEnabled();
+        } catch (SecurityException ex) {
+            return false;
+        }
     }
 
     public void startScan(EventListener eventListener, int seconds) {
         this.listener = eventListener;
         try {
-            if (adapter == null || !adapter.isEnabled()) {
+            BluetoothAdapter currentAdapter = getAdapterSafely();
+            if (currentAdapter == null || !currentAdapter.isEnabled()) {
                 error("Bluetooth is unavailable or switched off. Turn Bluetooth on and try Nearby Scan again.");
                 finishScan();
                 return;
@@ -108,7 +128,7 @@ public final class BluetoothBridge {
             // getBluetoothLeScanner() is permission-protected on modern Android.
             // It must run here, after the UI has obtained BLUETOOTH_SCAN permission,
             // not in the service constructor during app startup.
-            scanner = adapter.getBluetoothLeScanner();
+            scanner = currentAdapter.getBluetoothLeScanner();
             if (scanner == null) {
                 error("Android did not provide a BLE scanner. Make sure Bluetooth is on.");
                 finishScan();
@@ -180,11 +200,12 @@ public final class BluetoothBridge {
             // while a previous GATT session is already active. Do not open a
             // duplicate BluetoothGatt for the same known address.
             if (address != null && gatts.containsKey(address)) return;
-            if (adapter == null || !adapter.isEnabled()) {
+            BluetoothAdapter currentAdapter = getAdapterSafely();
+            if (currentAdapter == null || !currentAdapter.isEnabled()) {
                 error("Bluetooth is unavailable or switched off.");
                 return;
             }
-            BluetoothDevice device = adapter.getRemoteDevice(address);
+            BluetoothDevice device = currentAdapter.getRemoteDevice(address);
             BluetoothGattCallback callback = new BluetoothGattCallback() {
                 @Override public void onConnectionStateChange(BluetoothGatt gatt, int status, int newState) {
                     String mac = gatt.getDevice().getAddress();
