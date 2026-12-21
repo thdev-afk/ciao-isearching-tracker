@@ -7,6 +7,7 @@ from pathlib import Path
 from functools import partial
 import time
 import threading
+import logging
 
 from ciao_tracker.github_updater import (APP_VERSION, check_latest_release, is_newer_version,
     open_release_url, start_apk_download, poll_apk_download, launch_apk_installer)
@@ -235,6 +236,7 @@ class CiaoTrackerApp(App):
         self._auto_connect_suspended: set[str] = set()
         self._connection_notice = ""
         self._scan_active = False
+        self._scan_permission_pending = False
         self._scan_ui_refresh_pending = False
         self._button_sequencer = ButtonPressSequencer(window_ms=450)
         self._button_sequence_event = None
@@ -447,7 +449,7 @@ class CiaoTrackerApp(App):
         ensure_android_permissions("camera", finished)
 
     def _start_scan(self, *_):
-        """Start or stop a nearby scan without opening an extra app dialog."""
+        """Start or stop a nearby scan without letting permission/JNI errors escape."""
         if self._scan_active:
             try:
                 self.ble.stop_scan()
@@ -458,30 +460,46 @@ class CiaoTrackerApp(App):
             self._set_status("Bluetooth scan stopped")
             self.show_tab("Trackers")
             return
+        if self._scan_permission_pending:
+            return
 
         self.scan_results.clear()
         self._connection_notice = "Searching nearby. Keep the tracker awake and close to your phone."
 
         def begin(granted=True):
+            self._scan_permission_pending = False
             if not granted:
                 self._scan_active = False
                 self._connection_notice = (
-                    "Nearby devices permission is required to scan. Allow it in Android app permissions."
+                    "Nearby Devices permission is required. Allow it in Android app permissions, "
+                    "then tap Nearby Scan again."
                 )
-                self._set_status("Nearby devices permission not granted")
+                self._set_status("Nearby Devices permission not granted")
                 self.show_tab("Trackers")
                 return
-            self._scan_active = True
-            self._set_status("Scanning for nearby trackers…")
             try:
                 self.ble.start_scan(12)
+                self._scan_active = True
+                self._set_status("Scanning for nearby trackers…")
             except Exception as exc:
                 self._scan_active = False
                 self._connection_notice = f"Bluetooth scan could not start: {exc}"
-            self.show_tab("Trackers")
+                self._set_status("Nearby scan failed safely")
+            try:
+                self.show_tab("Trackers")
+            except Exception:
+                logging.exception("Could not refresh tracker screen after starting scan")
 
         if self.is_android:
-            ensure_android_permissions("bluetooth", begin)
+            self._scan_permission_pending = True
+            try:
+                ensure_android_permissions("bluetooth", begin)
+            except Exception as exc:
+                self._scan_permission_pending = False
+                self._scan_active = False
+                self._connection_notice = f"Could not request Nearby Devices permission: {exc}"
+                self._set_status("Nearby Devices permission request failed")
+                self.show_tab("Trackers")
         else:
             begin(True)
 
@@ -1693,7 +1711,31 @@ class CiaoTrackerApp(App):
         self._set_status(self.gps_status)
 
     def _ble_event_from_thread(self, event):
-        Clock.schedule_once(lambda _dt: self._process_ble_event(event), 0)
+        # BLE callbacks may arrive on Java/worker threads. Kivy widgets are only
+        # touched on its UI thread, and each event is isolated from the app loop.
+        try:
+            Clock.schedule_once(lambda _dt: self._process_ble_event_safely(event), 0)
+        except Exception:
+            logging.exception("Could not schedule Bluetooth event")
+
+    def _process_ble_event_safely(self, event):
+        try:
+            self._process_ble_event(event)
+        except Exception as exc:
+            logging.exception("Bluetooth event processing failed: %r", event)
+            event_type = str((event or {}).get("type") or "unknown")
+            if event_type.startswith("scan_"):
+                self._scan_active = False
+            self._connection_notice = (
+                "Bluetooth event error. Ciao Tracker is still running; try Nearby Scan again. "
+                f"Details: {str(exc)[:120]}"
+            )
+            self._set_status("Bluetooth event could not be processed")
+            if self.current_tab == "Trackers":
+                try:
+                    self.show_tab("Trackers")
+                except Exception:
+                    logging.exception("Could not refresh tracker screen after BLE error")
 
     def _refresh_scan_results_page(self, _dt):
         self._scan_ui_refresh_pending = False
