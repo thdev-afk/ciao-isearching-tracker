@@ -206,8 +206,7 @@ class CiaoTrackerApp(App):
                 Window.minimum_size = (390, 680)
         except Exception:
             pass
-        # Runtime permissions are requested only after a user taps Scan, GPS,
-        # or Camera. This avoids a pile of unrelated system sheets at startup.
+        # Android runtime permissions are requested together after the UI is ready.
 
         self.data_dir = Path(self.user_data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -351,17 +350,8 @@ class CiaoTrackerApp(App):
         """Ask Android for all permissions needed by app features on first launch."""
         if not self.is_android or self._startup_permissions_pending:
             return
-        if self.db.setting("startup_permissions_requested", "no").lower() == "yes":
-            # Do not repeat a full set of declined prompts on every app launch.
-            # A feature can still request its own missing permission when opened.
-            try:
-                state = read_startup_permission_status()
-            except Exception as exc:
-                state = dict(self._startup_permission_state)
-                self._connection_notice = f"Could not read Android permission status: {exc}"
-            self._finish_startup_permissions(state)
-            return
-
+        # Always re-check and request only permissions that are currently missing.
+        # The persisted flag from older builds could hide a Bluetooth request.
         self._startup_permissions_pending = True
         self._set_status("Requesting app permissions…")
 
@@ -411,7 +401,13 @@ class CiaoTrackerApp(App):
             self._connection_notice = "App permissions checked. You can change them any time in Android Settings."
             self._set_status("App permissions ready")
 
-        # Only start services after the one-time permission sequence has ended.
+        # Attach the native Bluetooth service only after Nearby Devices permission.
+        if self.is_android and self._startup_permission_state.get("bluetooth_ready", False):
+            try:
+                self.ble.attach()
+            except Exception as exc:
+                self._connection_notice = f"Bluetooth service could not start: {exc}"
+                self._set_status("Bluetooth service unavailable")
         Clock.schedule_once(self._start_saved_auto_connect, 0.25)
         if self.db.setting("gps_auto_start", "off").lower() == "on":
             if self._startup_permission_state.get("location_ready", not self.is_android):
@@ -481,7 +477,26 @@ class CiaoTrackerApp(App):
             "History": self._build_history,
             "Settings": self._build_settings,
         }
-        builders[tab]()
+        try:
+            builders[tab]()
+        except Exception as exc:
+            logging.exception("Could not build %s page", tab)
+            self.content.clear_widgets()
+            error_panel = Panel(orientation="vertical", size_hint_y=None,
+                                height=dp(190), fill=PANEL_ALT, padding=dp(14))
+            error_panel.add_widget(ui_label(f"{tab.upper()} PAGE ERROR",
+                                            size=sp(15), color=RED, bold=True, height=dp(30)))
+            error_panel.add_widget(ui_label(
+                "The page hit an error, but Ciao Tracker is still running. "
+                "Return to Trackers or Settings and try again.",
+                size=sp(10), color=MUTED, height=dp(48)))
+            error_panel.add_widget(ui_label(str(exc)[:240], size=sp(9),
+                                            color=TEXT, height=dp(54)))
+            error_panel.add_widget(RoundedButton(
+                "RETURN TO TRACKERS", partial(self.show_tab, "Trackers"),
+                tone="primary", height=dp(42)))
+            self.content.add_widget(error_panel)
+            self._set_status(f"{tab} page failed safely")
         self._refresh_header(0)
 
     def _page(self, title, subtitle):
