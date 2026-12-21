@@ -90,11 +90,12 @@ TUTORIAL_STEPS = [
 
 
 def ui_label(text, *, size=sp(13), color=TEXT, height=dp(28), bold=False,
-             halign="left", valign="middle"):
+             halign="left", valign="middle", **kwargs):
+    """Create a consistently styled label while allowing normal Kivy sizing options."""
     widget = Label(
         text=str(text), color=color, font_size=size, bold=bold,
         halign=halign, valign=valign, size_hint_y=None, height=height,
-        shorten=False,
+        shorten=False, **kwargs,
     )
     widget.bind(size=lambda instance, value: setattr(instance, "text_size", (max(0, value[0]), value[1])))
     return widget
