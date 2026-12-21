@@ -1,4 +1,13 @@
-# Ciao iSearching Tracker — V1.10.0
+# Ciao iSearching Tracker — V1.10.1
+
+## V1.10.1 multi-tracker and map improvements
+
+- The Map page now queries one latest GPS fix for every saved tag, rather than relying on a limited recent-sightings list. It includes an index row for every tracker, including tags that do not yet have a usable location.
+- Marker labels are individually offset to help identify several tags that share the same recorded phone location. The actual pin coordinates are not modified.
+- Connection-in-progress state is keyed case-insensitively per tracker to avoid duplicate starts caused by address casing differences.
+- Restored tracker names are loaded from Android preferences for all saved devices so background notifications retain the right name.
+- Fixed a Python syntax error in the auto-connect status message before the next APK build.
+
 
 ## V1.10.0 map, reconnection, notifications and data preservation
 
@@ -7,6 +16,10 @@
 - Android posts named notifications when a saved tracker connects or unexpectedly disconnects. A deliberate manual disconnect does not create a false lost-connection alert.
 - The Android package ID and release signing identity stay unchanged for in-place updates. SQLite makes a safety snapshot with its online backup API before startup schema initialization; existing names, groups, settings, battery readings and location history are then opened in place.
 
+
+## Updating without losing saved information
+
+Install new APKs over the existing app using Android's update prompt. Do not uninstall Ciao Tracker or use Android's Clear storage option; those actions delete the app's private data. The package name and signing key must remain the same for Android to accept an in-place update. The app continues using the same private database path and keeps a SQLite safety copy named `ciao_tracker.safety-backup.db` beside the live database before startup initialization. The safety copy is for recovery and is not a substitute for exporting important information to another device.
 
 ## Updating without losing saved information
 

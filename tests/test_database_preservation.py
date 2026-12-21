@@ -42,5 +42,23 @@ class DatabasePreservationTests(unittest.TestCase):
             self.assertEqual(row, ("Front Door", "Home", 1, 83))
 
 
+
+    def test_map_query_returns_one_latest_location_per_tracker_and_keeps_unlocated_tags(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            db = TrackerDatabase(Path(temporary) / "multi.sqlite3")
+            db.add_tracker("AA:BB:CC:00:00:01", "Front Door", "Home")
+            db.add_tracker("AA:BB:CC:00:00:02", "Back Door", "Home")
+            db.add_tracker("AA:BB:CC:00:00:03", "Key Ring", "Keys")
+            db.record_sighting("AA:BB:CC:00:00:01", 43.1, -84.1, 6, -50)
+            db.record_sighting("AA:BB:CC:00:00:01", 43.2, -84.2, 4, -45)
+            db.record_sighting("AA:BB:CC:00:00:02", 43.3, -84.3, 8, -60)
+
+            locations = db.latest_sightings_by_tracker()
+            self.assertEqual(len(locations), 3)
+            by_name = {row["tracker_name"]: row for row in locations}
+            self.assertEqual(by_name["Front Door"]["latitude"], 43.2)
+            self.assertEqual(by_name["Back Door"]["latitude"], 43.3)
+            self.assertIsNone(by_name["Key Ring"]["latitude"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

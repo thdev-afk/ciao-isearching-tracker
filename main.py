@@ -59,8 +59,9 @@ except Exception:
 if MAPVIEW_AVAILABLE:
     class LabeledMapMarker(MapMarker):
         """Map pin with a persistent tracker-name chip."""
-        def __init__(self, *, lat, lon, label_text, **kwargs):
+        def __init__(self, *, lat, lon, label_text, label_offset=(0, 0), **kwargs):
             super().__init__(lat=lat, lon=lon, **kwargs)
+            self.label_offset = label_offset
             self.name_label = Label(
                 text=str(label_text or "Tracker"),
                 size_hint=(None, None), size=(dp(136), dp(25)),
@@ -84,9 +85,10 @@ if MAPVIEW_AVAILABLE:
             self._position_name_label()
 
         def _position_name_label(self, *_):
+            offset_x, offset_y = self.label_offset
             self.name_label.pos = (
-                self.right - dp(4),
-                self.y + (self.height - self.name_label.height) / 2,
+                self.right + dp(3) + offset_x,
+                self.y + (self.height - self.name_label.height) / 2 + offset_y,
             )
 
         def _sync_name_background(self, *_):
@@ -300,6 +302,7 @@ class CiaoTrackerApp(App):
         self.camera_widget = None
         self.map_widget = None
         self._map_markers_by_address: dict[str, object] = {}
+        self._map_marker_offsets: dict[str, tuple[float, float]] = {}
         self._last_sighting_time: dict[str, float] = {}
         self._status = "Ready"
         self._update_check_running = False
@@ -677,18 +680,19 @@ class CiaoTrackerApp(App):
             return False
         if str(address).casefold() in {item.casefold() for item in self._auto_connect_suspended}:
             return False
-        if tracker.get("connected") or address in self._connecting_addresses:
+        address_key = str(address).strip().casefold()
+        if tracker.get("connected") or address_key in self._connecting_addresses:
             return False
-        self._connecting_addresses.add(address)
+        self._connecting_addresses.add(address_key)
         name = tracker.get("name") or "saved tracker"
         if self.is_android and hasattr(self.ble, "set_tracker_name"):
             self.ble.set_tracker_name(address, name)
-        self._connection_notice = f"Found {name}. Connecting automatically…
+        self._connection_notice = f"Found {name}. Connecting automatically…"
         self._set_status(f"Auto-connecting to {name}…")
         try:
             self.ble.connect(address)
         except Exception as exc:
-            self._connecting_addresses.discard(address)
+            self._connecting_addresses.discard(str(address).strip().casefold())
             self._connection_notice = f"Automatic connection failed: {exc}"
             self._set_status("Auto-connect failed")
             return False
@@ -845,7 +849,7 @@ class CiaoTrackerApp(App):
                 battery = tracker["battery"]
                 threshold = int(self.db.setting("low_battery_threshold", "20"))
                 is_low = battery is not None and battery <= threshold
-                connecting = address in self._connecting_addresses
+                connecting = str(address).strip().casefold() in self._connecting_addresses
                 is_connected = bool(tracker["connected"])
                 is_paused = bool(tracker["paused"])
                 state_label = "CONNECTED" if is_connected else "CONNECTING" if connecting else "PAUSED" if is_paused else "AUTO-READY"
@@ -966,7 +970,7 @@ class CiaoTrackerApp(App):
             self._auto_connect_suspended.add(address)
             self._sync_auto_connect_targets()
             self.ble.disconnect(address)
-            self._connecting_addresses.discard(address)
+            self._connecting_addresses.discard(str(address).strip().casefold())
             self._connection_notice = f"Disconnecting {tracker['name']}. Use CONNECT to resume automatic monitoring."
             self._set_status(f"Disconnecting {tracker['name']}…")
             self.show_tab("Trackers")
@@ -997,7 +1001,7 @@ class CiaoTrackerApp(App):
         if paused:
             self._auto_connect_suspended.add(address)
             self._sync_auto_connect_targets()
-            self._connecting_addresses.discard(address)
+            self._connecting_addresses.discard(str(address).strip().casefold())
             self.ble.disconnect(address)
             self._set_status("Tracker monitoring paused")
             self._connection_notice = f"{tracker['name']} is paused. Resume it to reconnect."
@@ -1162,21 +1166,43 @@ class CiaoTrackerApp(App):
                 self.map_widget.remove_marker(previous)
             except Exception:
                 pass
+        if address not in self._map_marker_offsets:
+            index = len(self._map_marker_offsets)
+            # Small visual offsets distinguish labels for tags recorded at
+            # the same phone location without moving the actual map pin.
+            self._map_marker_offsets[address] = (
+                dp((index % 3) * 14),
+                dp((index // 3 % 6) * 18),
+            )
         marker = LabeledMapMarker(
             lat=float(latitude), lon=float(longitude),
             label_text=label_text or "Tracker",
+            label_offset=self._map_marker_offsets[address],
         )
         self.map_widget.add_marker(marker)
         self._map_markers_by_address[address] = marker
 
     def _build_map(self):
         layout = self._page("Location map", "A sighting uses your phone's location when it detects a tracker.")
+        trackers = self.db.trackers()
+        latest_locations = self.db.latest_sightings_by_tracker()
+        locations_by_address = {
+            row["address"]: row for row in latest_locations
+            if row.get("latitude") is not None and row.get("longitude") is not None
+        }
         info = Panel(orientation="vertical", size_hint_y=None, height=dp(112), fill=PANEL_ALT)
-        info.add_widget(ui_label("LATEST LOCATION BY TRACKER", size=sp(12), bold=True, height=dp(24)))
-        info.add_widget(ui_label("Each pin shows its saved tracker name. The map displays the newest usable phone-based location for each tracker; History keeps the full timeline.", size=sp(10), color=MUTED, height=dp(48)))
+        info.add_widget(ui_label(
+            f"{len(locations_by_address)} OF {len(trackers)} TRACKERS HAVE MAP PINS",
+            size=sp(12), bold=True, height=dp(24),
+        ))
+        info.add_widget(ui_label(
+            "Each saved tracker gets its own labeled pin at its newest usable phone-based sighting. Nearby pins remain individually listed below; History keeps every sighting.",
+            size=sp(10), color=MUTED, height=dp(48),
+        ))
         layout.add_widget(info)
         self.map_widget = None
         self._map_markers_by_address = {}
+        self._map_marker_offsets = {}
         if MAPVIEW_AVAILABLE:
             lat = (self.last_location or {}).get("latitude", 43.5978)
             lon = (self.last_location or {}).get("longitude", -84.7675)
@@ -1185,24 +1211,20 @@ class CiaoTrackerApp(App):
                     zoom=13, lat=lat, lon=lon,
                     size_hint_y=None, height=dp(390),
                 )
-                # The database returns newest-first. Keep the newest usable
-                # coordinate as the one map pin for each tracker.
-                for sighting in self.db.sightings(limit=400):
-                    address = sighting.get("address")
-                    if not address or address in self._map_markers_by_address:
-                        continue
+                for sighting in latest_locations:
                     latitude = sighting.get("latitude")
                     longitude = sighting.get("longitude")
                     if latitude is None or longitude is None:
                         continue
                     self._set_map_marker(
-                        address, latitude, longitude,
+                        sighting["address"], latitude, longitude,
                         sighting.get("tracker_name") or "Tracker",
                     )
                 layout.add_widget(self.map_widget)
             except Exception as exc:
                 self.map_widget = None
                 self._map_markers_by_address = {}
+                self._map_marker_offsets = {}
                 layout.add_widget(ui_label(
                     f"Map could not initialize: {exc}",
                     color=ORANGE, height=dp(55),
@@ -1212,11 +1234,47 @@ class CiaoTrackerApp(App):
             missing.add_widget(ui_label("Map component not installed", size=sp(13), bold=True, height=dp(27)))
             missing.add_widget(ui_label("Install kivy-garden.mapview from requirements.txt to enable the map view.", size=sp(10), color=MUTED, height=dp(36)))
             layout.add_widget(missing)
+
+        self._section(
+            layout, "TRACKER LOCATIONS",
+            "A separate row is kept for every saved tracker, even if it has no GPS sighting yet.",
+        )
+        for tracker in trackers:
+            sighting = locations_by_address.get(tracker["address"])
+            row = BoxLayout(
+                orientation="horizontal", size_hint_y=None,
+                height=dp(48), spacing=dp(6),
+            )
+            details = BoxLayout(orientation="vertical", spacing=dp(1))
+            details.add_widget(ui_label(
+                tracker["name"], size=sp(11), bold=True, height=dp(22),
+            ))
+            location_text = (
+                f"{sighting['latitude']:.5f}, {sighting['longitude']:.5f}"
+                if sighting else "No usable phone GPS sighting yet"
+            )
+            details.add_widget(ui_label(
+                location_text, size=sp(9), color=MUTED, height=dp(18),
+            ))
+            status = "PIN ON MAP" if sighting else "WAITING FOR GPS"
+            row.add_widget(details)
+            row.add_widget(ui_label(
+                status, size=sp(8), color=GREEN if sighting else ORANGE,
+                height=dp(40), width=dp(92), size_hint_x=None,
+                halign="right",
+            ))
+            layout.add_widget(row)
+
         location = self.last_location
-        text = self._location_summary(location)
-        self.map_location_label = ui_label(text, size=sp(10), color=MUTED, height=dp(44))
+        self.map_location_label = ui_label(
+            self._location_summary(location), size=sp(10),
+            color=MUTED, height=dp(44),
+        )
         layout.add_widget(self.map_location_label)
-        layout.add_widget(RoundedButton("REFRESH MAP", lambda *_: self.show_tab("Map"), tone="primary", height=dp(42)))
+        layout.add_widget(RoundedButton(
+            "REFRESH MAP", lambda *_: self.show_tab("Map"),
+            tone="primary", height=dp(42),
+        ))
 
     def _build_history(self):
         layout = self._page("Sighting history", "Review and export the locations and signal levels recorded by this phone.")
@@ -1984,7 +2042,7 @@ class CiaoTrackerApp(App):
                 self._scan_ui_refresh_pending = True
                 Clock.schedule_once(self._refresh_scan_results_page, 1.0)
         elif kind == "connected":
-            self._connecting_addresses.discard(address)
+            self._connecting_addresses.discard(str(address).strip().casefold())
             self.db.set_connected(address, True)
             self._connection_notice = "Connected. The tracker is now being monitored."
             self._set_status(f"Connected: {address}")
@@ -1992,7 +2050,7 @@ class CiaoTrackerApp(App):
             if self.current_tab in {"Trackers", "Settings"}:
                 self.show_tab(self.current_tab)
         elif kind == "disconnected":
-            self._connecting_addresses.discard(address)
+            self._connecting_addresses.discard(str(address).strip().casefold())
             self.db.set_connected(address, False)
             self._connection_notice = "Tracker disconnected. Android will retry automatically while background monitoring is active." if self.is_android else "Tracker disconnected."
             self._set_status(f"Disconnected: {address}")
@@ -2100,7 +2158,7 @@ class CiaoTrackerApp(App):
         elif kind in {"error", "connect_error", "connect_timeout", "read_error"}:
             message = event.get("message", "Bluetooth issue")
             if address:
-                self._connecting_addresses.discard(address)
+                self._connecting_addresses.discard(str(address).strip().casefold())
             self._connection_notice = str(message)
             self._set_status(message)
             if self.current_tab == "Trackers":

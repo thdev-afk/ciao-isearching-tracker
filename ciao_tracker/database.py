@@ -445,6 +445,33 @@ class TrackerDatabase:
                 )
             return [dict(row) for row in rows]
 
+    def latest_sightings_by_tracker(self) -> list[dict[str, Any]]:
+        """Return one row per saved tracker with its newest usable GPS position.
+
+        Trackers with no usable coordinates are returned too, with null
+        location columns, so the map can list every saved tag consistently.
+        """
+        with self._connect() as con:
+            rows = con.execute(
+                """SELECT t.address, t.name AS tracker_name, t.group_name,
+                          s.id, s.seen_at, s.latitude, s.longitude,
+                          s.accuracy_m, s.rssi, s.source, s.provider,
+                          s.fix_timestamp
+                   FROM trackers AS t
+                   LEFT JOIN sightings AS s
+                     ON s.id = (
+                         SELECT s2.id
+                         FROM sightings AS s2
+                         WHERE s2.address = t.address
+                           AND s2.latitude IS NOT NULL
+                           AND s2.longitude IS NOT NULL
+                         ORDER BY s2.id DESC
+                         LIMIT 1
+                     )
+                   ORDER BY t.name COLLATE NOCASE"""
+            )
+            return [dict(row) for row in rows]
+
     def setting(self, key: str, default: str = "") -> str:
         with self._connect() as con:
             row = con.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()

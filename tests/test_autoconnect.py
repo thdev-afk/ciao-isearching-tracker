@@ -77,12 +77,17 @@ class AutoConnectPolicyTests(unittest.TestCase):
         self.assertIn("onConnectFailed(String address, String message)", bridge)
         self.assertIn("device.connectGatt(context, autoConnect, callback, BluetoothDevice.TRANSPORT_LE)", bridge)
 
-    def test_map_markers_show_tracker_names(self):
+    def test_map_markers_show_tracker_names_for_multiple_tags(self):
         from pathlib import Path
         source = (Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")
+        database = (Path(__file__).parents[1] / "ciao_tracker/database.py").read_text(encoding="utf-8")
         self.assertIn("class LabeledMapMarker", source)
-        self.assertIn("LATEST LOCATION BY TRACKER", source)
+        self.assertIn("TRACKER LOCATIONS", source)
+        self.assertIn("latest_sightings_by_tracker", source)
         self.assertIn("self._set_map_marker(", source)
+        self.assertIn("self._map_marker_offsets", source)
+        self.assertIn("address_key = str(address).strip().casefold()", source)
+        self.assertIn("def latest_sightings_by_tracker", database)
 
     def test_android_bridge_passes_tracker_names_to_notifications(self):
         from pathlib import Path

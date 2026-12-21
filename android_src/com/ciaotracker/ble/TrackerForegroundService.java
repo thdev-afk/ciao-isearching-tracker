@@ -183,9 +183,14 @@ public final class TrackerForegroundService extends Service {
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         Set<String> saved = preferences.getStringSet(KEY_DESIRED, new HashSet<String>());
         if (saved != null) desiredAddresses.addAll(saved);
-        for (String address : desiredAddresses) {
-            String savedName = preferences.getString("tracker_name_" + address, "");
-            if (savedName != null && !savedName.trim().isEmpty()) trackerNames.put(address, savedName);
+        for (Map.Entry<String, ?> entry : preferences.getAll().entrySet()) {
+            String key = entry.getKey();
+            Object value = entry.getValue();
+            if (key != null && key.startsWith("tracker_name_") && value instanceof String) {
+                String address = key.substring("tracker_name_".length());
+                String name = ((String) value).trim();
+                if (!address.isEmpty() && !name.isEmpty()) trackerNames.put(address, name);
+            }
         }
         findPhoneEnabled = preferences.getBoolean("find_phone_enabled", true);
         batteryAlertsEnabled = preferences.getBoolean("battery_alerts_enabled", true);
@@ -604,9 +609,8 @@ public final class TrackerForegroundService extends Service {
                     ? name + " is connected and being monitored."
                     : name + " lost connection. Ciao Tracker will keep trying to reconnect.";
             Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
-            int statePart = connected ? 1 : 0;
             int notificationId = NOTIFICATION_CONNECTION_BASE
-                    + ((address.hashCode() & 0x00007fff) * 2) + statePart;
+                    + (address.hashCode() & 0x3fffffff);
             Notification.Builder builder = notificationBuilder(CHANNEL_CONNECTIONS)
                     .setSmallIcon(android.R.drawable.ic_dialog_info)
                     .setContentTitle(title)
