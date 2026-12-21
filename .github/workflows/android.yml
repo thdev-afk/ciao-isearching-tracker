@@ -195,8 +195,8 @@ jobs:
           if fragment not in source:
               if placeholder not in source:
                   raise SystemExit("P4A application-manifest insertion point was not found.")
-              indented = fragment.replace("\\n", "\\n        ")
-              source = source.replace(placeholder, placeholder + "\\n        " + indented, 1)
+              indented = fragment.replace("\n", "\n        ")
+              source = source.replace(placeholder, placeholder + "\n        " + indented, 1)
               template_path.write_text(source)
 
           if "TrackerForegroundService" not in template_path.read_text():
