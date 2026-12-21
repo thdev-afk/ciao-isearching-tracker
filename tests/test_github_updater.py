@@ -17,7 +17,7 @@ class GithubUpdaterTests(unittest.TestCase):
         self.assertTrue(is_newer_version('1.10.0', '1.9.9'))
 
     def test_app_version_is_set(self):
-        self.assertEqual(APP_VERSION, '1.8.5')
+        self.assertEqual(APP_VERSION, '1.8.6')
 
     def test_github_asset_urls_must_use_exact_https_host(self):
         self.assertTrue(_is_github_url("https://github.com/example/repo/releases/download/v1/app.apk"))
