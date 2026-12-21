@@ -680,9 +680,11 @@ class CiaoTrackerApp(App):
         trackers = self.db.trackers()
         connected_count = sum(1 for item in trackers if item["connected"])
         low_trackers = self._low_battery_trackers()
+        now = time.monotonic()
         nearby = [
             (address, item) for address, item in self.scan_results.items()
             if not self.db.get_tracker(address)
+            and now - item.get("_seen_monotonic", now) <= 25.0
         ]
         nearby.sort(key=lambda pair: pair[1].get("rssi") if pair[1].get("rssi") is not None else -999,
                     reverse=True)
@@ -1850,23 +1852,49 @@ class CiaoTrackerApp(App):
 
     def _refresh_scan_results_page(self, _dt):
         self._scan_ui_refresh_pending = False
-        if self.current_tab == "Trackers" and self._scan_active:
-            self.show_tab("Trackers")
+        if self.current_tab != "Trackers" or not self._scan_active:
+            return
+        # Remove stale discoveries so the list reflects devices still nearby.
+        now = time.monotonic()
+        self.scan_results = {
+            address: item for address, item in self.scan_results.items()
+            if now - item.get("_seen_monotonic", now) <= 25.0
+        }
+        self.show_tab("Trackers")
 
     def _process_ble_event(self, event):
         kind = event.get("type")
         address = event.get("address")
         if kind == "scan_device":
-            self.scan_results[address] = {"name": event.get("name"), "rssi": event.get("rssi")}
+            now = time.monotonic()
+            previous = self.scan_results.get(address, {})
+            self.scan_results[address] = {
+                "name": event.get("name") or previous.get("name"),
+                "rssi": event.get("rssi"),
+                "_seen_monotonic": now,
+            }
+            # Keep the nearby list bounded on busy BLE environments.
+            if len(self.scan_results) > 40:
+                weakest = sorted(
+                    self.scan_results.items(),
+                    key=lambda pair: (
+                        pair[1].get("rssi") if pair[1].get("rssi") is not None else -999,
+                        pair[1].get("_seen_monotonic", 0),
+                    ),
+                )[:len(self.scan_results) - 40]
+                for stale_address, _item in weakest:
+                    self.scan_results.pop(stale_address, None)
             tracker = self.db.get_tracker(address)
             if tracker:
                 self._record_detection(address, event.get("rssi"))
                 self.db.update_reading(address, rssi=event.get("rssi"))
                 self._maybe_auto_connect(address, reason="tracker detected")
-            if (self.current_tab == "Trackers" and (self._scan_active or not tracker)
+            # Do not rebuild the whole screen for background discovery events.
+            # During a manual scan, batch UI refreshes to avoid churn/crashes.
+            if (self.current_tab == "Trackers" and self._scan_active
                     and not self._scan_ui_refresh_pending):
                 self._scan_ui_refresh_pending = True
-                Clock.schedule_once(self._refresh_scan_results_page, 0.35)
+                Clock.schedule_once(self._refresh_scan_results_page, 1.0)
         elif kind == "connected":
             self._connecting_addresses.discard(address)
             self.db.set_connected(address, True)
