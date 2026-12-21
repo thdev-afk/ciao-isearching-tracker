@@ -1,6 +1,6 @@
 import unittest
 
-from ciao_tracker.github_updater import APP_VERSION, is_newer_version
+from ciao_tracker.github_updater import APP_VERSION, is_newer_version, _is_github_url
 
 
 class GithubUpdaterTests(unittest.TestCase):
@@ -18,6 +18,12 @@ class GithubUpdaterTests(unittest.TestCase):
 
     def test_app_version_is_set(self):
         self.assertEqual(APP_VERSION, '1.8.4')
+
+    def test_github_asset_urls_must_use_exact_https_host(self):
+        self.assertTrue(_is_github_url("https://github.com/example/repo/releases/download/v1/app.apk"))
+        self.assertFalse(_is_github_url("http://github.com/example/app.apk"))
+        self.assertFalse(_is_github_url("https://github.com.attacker.example/app.apk"))
+        self.assertFalse(_is_github_url("https://example.com/app.apk"))
 
 
 if __name__ == '__main__':
