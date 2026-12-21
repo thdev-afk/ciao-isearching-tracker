@@ -5,11 +5,11 @@ A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetoot
 ## V1.8.4 GPS and update improvements
 
 - GPS fixes are validated for legal coordinates and finite numeric values; zero-metre accuracy is preserved correctly.
-- Weak fixes above 200 m accuracy are ignored. Live phone GPS coordinates expire after five minutes and are not reused for new tracker sightings.
+- Weak fixes are ignored above the configurable accuracy limit (200 m by default). Live phone GPS coordinates expire after five minutes and are not reused for new tracker sightings.
 - Sighting history stores the source, GPS provider, fix timestamp, accuracy, altitude and speed when available.
-- Repeated Bluetooth detections are throttled: a new location is stored after meaningful movement, a timed refresh, or the first detection, rather than on every scan.
+- Repeated Bluetooth detections are throttled: a new location is stored after movement beyond the configurable threshold (50 m by default), a 2-minute refresh, or the first detection, rather than on every scan.
 - The map follows the newest phone GPS fix without rebuilding the whole map on every update. History distinguishes phone GPS, manual test coordinates and detections without a fresh fix.
-- GitHub update checks run automatically at startup and then about once per day. Failed network checks back off for four hours. Automatic checks can be disabled in Settings.
+- GitHub update checks run automatically at startup and then about once per day. Failed network checks back off for four hours. Automatic checks can be disabled in Settings. GPS accuracy and movement thresholds are also adjustable there.
 - Update checks never silently download or install an APK. The user starts the download and approves Android's package installer.
 
 ## V1.8 automatic connection improvements
