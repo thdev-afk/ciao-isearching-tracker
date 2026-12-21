@@ -42,8 +42,10 @@ class LocationValidationTests(unittest.TestCase):
     def test_low_quality_fix_is_not_used_for_sightings(self):
         good = normalize_location(43.6, -84.7, 20)
         weak = normalize_location(43.6, -84.7, 450)
-        self.assertTrue(location_is_usable(good, now=good["timestamp"]))
-        self.assertFalse(location_is_usable(weak, max_accuracy_m=200, now=weak["timestamp"]))
+        good_now = datetime.fromisoformat(good["timestamp"]).timestamp()
+        weak_now = datetime.fromisoformat(weak["timestamp"]).timestamp()
+        self.assertTrue(location_is_usable(good, now=good_now))
+        self.assertFalse(location_is_usable(weak, max_accuracy_m=200, now=weak_now))
 
     def test_distance_uses_haversine(self):
         first = {"latitude": 43.6, "longitude": -84.7}
