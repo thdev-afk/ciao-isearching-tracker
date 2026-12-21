@@ -205,3 +205,15 @@ GitHub Release and opens its APK asset for download when an update is available.
 Android will ask the user to confirm installation; Android does not allow this app
 to silently replace its installed APK. Successful main-branch cloud builds publish
 the versioned APK to GitHub Releases.
+
+
+### Stable signing key required for seamless Android updates
+
+Before the first installable GitHub Release, create a persistent Android debug
+keystore and add its base64 contents as the repository Actions secret
+`CIAO_ANDROID_DEBUG_KEYSTORE_BASE64`. Use the same keystore for every release;
+Android only accepts an in-place APK update when the signing certificate matches.
+For this debug build the keystore alias and both passwords must be
+`androiddebugkey` / `android`. Without this secret, Actions can still upload a
+test APK artifact, but it deliberately will not publish a release that the app's
+updater could offer as an in-place update.
