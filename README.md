@@ -1,8 +1,13 @@
-# Ciao iSearching Tracker — V1.8.6
+# Ciao iSearching Tracker — V1.8.7
+
+## V1.8.7 Android update certificate fix
+
+- Update checks use the bundled `certifi` CA certificate bundle instead of relying only on Android Python's potentially incomplete system CA store. This addresses certificate issuer verification failures when contacting GitHub Releases.
+- APK downloads continue to use Android DownloadManager and platform TLS verification; certificate checks are not disabled.
 
 A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetooth Low Energy trackers. Windows is supported for development and protocol diagnostics; Android is the target for phone GPS, camera and persistent Bluetooth monitoring.
 
-## V1.8.6 first-startup permissions
+## V1.8.7 first-startup permissions
 
 - On the first Android launch, the app requests its current feature runtime permissions together: Nearby Devices/Bluetooth, phone location, camera, and notifications on Android 13+.
 - Android may show multiple system permission sheets from the single request. Users can grant or deny each category independently; declined features explain or request access when used.
