@@ -1,18 +1,19 @@
-# Ciao iSearching Tracker — V1.10.3
+# Ciao iSearching Tracker — V1.11.0
 
-## V1.10.3 ring-control build correction
+## V1.11.0 Android-only app and persistent background monitoring
 
-- Complete the Android native and desktop start/stop implementations used by the STOP RING card control. The tracker alert now stays active until a level-zero stop command is sent.
-- Keep a stop request serialized ahead of a deliberate Android disconnect so the tracker receives its cancel command while the GATT link is still open.
-- Show tracker-specific failures when a start or stop write is rejected, and clear the app's per-tracker ringing state when that occurs.
-
+- Removed Windows launch scripts, desktop BLE backend, Windows camera setup, and desktop-only dependencies. The project now builds and runs as an Android app.
+- The Android foreground service owns tracker GATT links independently of the Kivy screen. Closing the app or swiping it from Recents does not request a tracker disconnect; the service keeps reconnecting saved, unpaused trackers.
+- On task removal, the service reasserts its foreground notification, restores reconnect scheduling, and continues battery polling.
+- The ongoing monitoring notification includes **STOP MONITORING** for an intentional disconnect-all action. Closing the app and stopping monitoring are separate actions.
+- The Activity detaches its UI event poller when closed; reopening reattaches to the same native service and existing tracker database.
 
 ## V1.10.2 continuous tracker ringing
 
 - Ring Tag sends standard Immediate Alert level 2 and stays active until you press STOP RING. The app no longer sends an automatic stop after a few seconds.
 - Each saved tracker has its own ring/stop state, so multiple tags can be controlled independently.
 - STOP RING sends standard Immediate Alert level 0. A deliberate disconnect also attempts to send the stop command before closing the GATT connection.
-- Android and desktop use the same explicit start/stop behavior; no vendor-specific BLE writes are added.
+- Android uses the standard explicit start/stop behavior; no vendor-specific BLE writes are added.
 
 
 ## V1.10.1 multi-tracker and map improvements
@@ -57,7 +58,7 @@ Install new APKs over the existing app using Android's update prompt. Do not uni
 - Update checks use the bundled `certifi` CA certificate bundle instead of relying only on Android Python's potentially incomplete system CA store. This addresses certificate issuer verification failures when contacting GitHub Releases.
 - APK downloads continue to use Android DownloadManager and platform TLS verification; certificate checks are not disabled.
 
-A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetooth Low Energy trackers. Windows is supported for development and protocol diagnostics; Android is the target for phone GPS, camera and persistent Bluetooth monitoring.
+A portrait-first Android Kivy application for Ciao Tech / iSearching-compatible Bluetooth Low Energy trackers, with phone GPS, camera remote, and persistent native Bluetooth monitoring.
 
 ## V1.9.0 first-startup permissions
 

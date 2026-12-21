@@ -96,20 +96,28 @@ class AutoConnectPolicyTests(unittest.TestCase):
         self.assertIn("self.service.setTrackerName", source)
 
 
-    def test_tracker_ring_runs_until_explicit_cancel_on_android_and_desktop(self):
+    def test_tracker_ring_runs_until_explicit_cancel_on_android(self):
         from pathlib import Path
         root = Path(__file__).parents[1]
         native = (root / "android_src/com/ciaotracker/ble/BluetoothBridge.java").read_text(encoding="utf-8")
-        desktop = (root / "ciao_tracker/ble_desktop.py").read_text(encoding="utf-8")
         ui = (root / "main.py").read_text(encoding="utf-8")
         native_ring = native[native.index("public void ringTracker(String address)"):native.index("private BluetoothGattCharacteristic alertCharacteristic")]
-        desktop_ring = desktop[desktop.index("    def ring_tracker("):desktop.index("    def shutdown(")]
         self.assertIn("stopRingTracker(String address)", native)
         self.assertNotIn("postDelayed", native_ring)
-        self.assertIn("def stop_ring_tracker", desktop_ring)
-        self.assertNotIn("asyncio.sleep", desktop_ring)
         self.assertIn("STOP RING", ui)
         self.assertIn("self._ringing_addresses", ui)
+
+    def test_android_service_survives_activity_task_removal(self):
+        from pathlib import Path
+        root = Path(__file__).parents[1]
+        service = (root / "android_src/com/ciaotracker/ble/TrackerForegroundService.java").read_text(encoding="utf-8")
+        manifest = (root / "android_manifest_application.xml").read_text(encoding="utf-8")
+        self.assertIn('android:stopWithTask="false"', manifest)
+        self.assertIn("START_STICKY", service)
+        task_removed = service[service.index("public void onTaskRemoved"):service.index("public void onDestroy")]
+        self.assertIn("ensureForeground(", task_removed)
+        self.assertIn("reconnectDesiredAddresses()", task_removed)
+        self.assertIn("STOP MONITORING", service)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

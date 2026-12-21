@@ -659,6 +659,11 @@ public final class TrackerForegroundService extends Service {
                 .setCategory(Notification.CATEGORY_SERVICE)
                 .setPriority(Notification.PRIORITY_LOW);
         if (openApp != null) builder.setContentIntent(openApp);
+        Intent stop = new Intent(this, TrackerForegroundService.class).setAction(ACTION_DISCONNECT_ALL);
+        PendingIntent stopPending = PendingIntent.getService(this, 10, stop,
+                PendingIntent.FLAG_UPDATE_CURRENT | immutableFlag());
+        builder.addAction(android.R.drawable.ic_menu_close_clear_cancel,
+                "STOP MONITORING", stopPending);
         return builder.build();
     }
 
@@ -805,7 +810,14 @@ public final class TrackerForegroundService extends Service {
     }
 
     @Override public void onTaskRemoved(Intent rootIntent) {
-        // The service deliberately survives when the user swipes the Kivy task away.
+        // stopWithTask=false keeps this foreground service alive when the user
+        // removes the Activity from Recents. Reassert foreground state and make
+        // sure every saved tracker still has a reconnect path.
+        if (!desiredAddresses.isEmpty()) {
+            ensureForeground("Monitoring " + desiredAddresses.size() + " saved tracker(s) in background");
+            reconnectDesiredAddresses();
+            scheduleBatteryPoll();
+        }
         super.onTaskRemoved(rootIntent);
     }
 

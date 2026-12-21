@@ -12,12 +12,6 @@ import logging
 from ciao_tracker.github_updater import (APP_VERSION, check_latest_release, is_newer_version,
     open_release_url, start_apk_download, poll_apk_download, launch_apk_installer)
 
-# On Windows, explicitly select Kivy's OpenCV camera backend. This prevents
-# Kivy from probing Raspberry Pi (picamera) and Linux GStreamer (gi) providers.
-# Set this before importing any Kivy modules.
-if os.name == "nt":
-    os.environ.setdefault("KIVY_CAMERA", "opencv")
-
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.metrics import dp, sp
@@ -36,7 +30,7 @@ from kivy.uix.widget import Widget
 from ciao_tracker.database import TrackerDatabase
 from ciao_tracker.autoconnect import eligible_auto_connect_addresses
 from ciao_tracker.ble_manager import create_ble_manager
-from ciao_tracker.ble_desktop import TX_POWER_UUID
+TX_POWER_UUID = "00002a07-0000-1000-8000-00805f9b34fb"
 from ciao_tracker.location import (LocationProvider, location_is_usable,
     location_age_seconds, should_record_sighting)
 from ciao_tracker.platform_permissions import (ensure_android_permissions, request_android_permissions,
@@ -99,7 +93,7 @@ else:
 
 
 # Consistent dark palette. These are intentionally soft rather than high-contrast
-# neon colors, making the desktop app easier to read for long sessions.
+# neon colors, making the phone app easier to read for long sessions.
 BG = (0.035, 0.047, 0.073, 1)
 HEADER = (0.055, 0.071, 0.105, 1)
 PANEL = (0.075, 0.095, 0.135, 1)
@@ -123,7 +117,7 @@ TUTORIAL_STEPS = [
     ("2. Battery and low-battery alerts",
      "When the tracker exposes the standard Battery Level characteristic, its percentage appears on the tracker card. You can choose the warning threshold in Settings.\n\nAn alert is raised once when a tracker falls to or below that threshold. It rearms after the battery climbs at least five percentage points above the threshold, preventing repeated popups around the limit."),
     ("3. Map and location history",
-     "The tracker does not contain GPS. A sighting records the phone's location at the time the phone detects the Bluetooth tracker. The Map and History sections show those phone-based sightings.\n\nOn Windows, GPS is usually unavailable; use the optional test coordinate fields in Settings when testing the map."),
+     "The tracker does not contain GPS. A sighting records the phone's location at the time the phone detects the Bluetooth tracker. The Map and History sections show those phone-based sightings.\n\n"),
     ("4. Camera remote and tracker button",
      "Your tracker sends an FFE1 notification when its button is pressed. One press takes a picture when Camera is open and Wireless Shutter is enabled. Two FFE1 notifications within 450 milliseconds are recognized as a double press and start Find My Phone.\n\n2A19 is the standard battery-level characteristic, not a button event. The app listens for notifications and does not send vendor-specific writes."),
     ("5. Troubleshooting and safety",
@@ -243,10 +237,6 @@ class CiaoTrackerApp(App):
                 # separately so the bottom navigation stays reachable while typing.
                 Window.fullscreen = True
                 Window.softinput_mode = "adjust_resize"
-            else:
-                # Keep the desktop preview compact without imposing a desktop
-                # minimum window size on the Android build.
-                Window.minimum_size = (390, 680)
         except Exception:
             pass
         # Android runtime permissions are requested together after the UI is ready.
@@ -664,13 +654,7 @@ class CiaoTrackerApp(App):
         )
 
     def _sync_auto_connect_targets(self):
-        """Refresh the desktop background scan target list.
-
-        Android stores connection intent in the native foreground service, so
-        its target list is maintained by connect/disconnect commands instead.
-        """
-        if self.is_android:
-            return
+        """Android stores connection intent in the native foreground service."""
         setter = getattr(self.ble, "set_auto_connect_targets", None)
         if callable(setter):
             setter(self._eligible_auto_connect_addresses())
@@ -1096,14 +1080,6 @@ class CiaoTrackerApp(App):
         try:
             # Import the camera module only when the Camera page is opened.
             # This keeps optional hardware-provider probing out of normal app startup.
-            if os.name == "nt":
-                try:
-                    import cv2  # noqa: F401 - confirms the Windows provider is installed
-                except ImportError as exc:
-                    raise RuntimeError(
-                        "Windows camera support is missing. Close the app and run "
-                        "run_windows.bat; it installs the OpenCV camera provider."
-                    ) from exc
             from kivy.uix.camera import Camera
 
             self.camera_widget = Camera(
@@ -1138,11 +1114,7 @@ class CiaoTrackerApp(App):
     def _capture_photo(self, *_, remote=False):
         camera = self.camera_widget
         if camera is None or camera.texture is None:
-            message = (
-                "No camera frame is available. On Windows, launch the app with "
-                "run_windows.bat so OpenCV is installed. Also check Windows Settings "
-                "→ Privacy & security → Camera and allow desktop apps to access it."
-            )
+            message = "No camera frame is available. Check Android camera permission and ensure another app is not using the camera."
             if remote:
                 self._set_status("FFE1 single press received, but the camera has no frame")
             else:
@@ -1376,16 +1348,6 @@ class CiaoTrackerApp(App):
         gps_panel.add_widget(ui_label(
             "GPS uses the phone's location while the app is active. Weak fixes are ignored; stale fixes expire after 5 minutes.",
             size=sp(9), color=MUTED, height=dp(34)))
-        gps_panel.add_widget(ui_label("Desktop test coordinate (latitude, longitude)", size=sp(10), color=MUTED, height=dp(20)))
-        coords = GridLayout(cols=2, size_hint_y=None, height=dp(39), spacing=dp(8))
-        self.lat_input = self._styled_input(str((self.last_location or {}).get("latitude", "")), "Latitude")
-        self.lon_input = self._styled_input(str((self.last_location or {}).get("longitude", "")), "Longitude")
-        self.lat_input.input_filter = "float"
-        self.lon_input.input_filter = "float"
-        coords.add_widget(self.lat_input)
-        coords.add_widget(self.lon_input)
-        gps_panel.add_widget(coords)
-        gps_panel.add_widget(RoundedButton("SAVE TEST COORDINATE", self._save_manual_location, tone="primary", height=dp(38), font_size=sp(10)))
         accuracy_row = GridLayout(cols=2, size_hint_y=None, height=dp(38), spacing=dp(8))
         accuracy_row.add_widget(ui_label("Ignore fixes worse than (m)", size=sp(9), color=MUTED, height=dp(38)))
         self.max_accuracy_input = self._styled_input(
@@ -1802,18 +1764,7 @@ class CiaoTrackerApp(App):
 
     def _show_low_battery_alert(self, name, battery, threshold):
         self._set_status(f"Low battery: {name} ({battery}%)")
-        # Android's native foreground service has already posted a system
-        # notification even when this Activity is paused. Windows uses Plyer.
-        if not self.is_android:
-            try:
-                from plyer import notification
-                notification.notify(
-                    title="Ciao Tracker — low battery",
-                    message=f"{name} is at {battery}% battery (warning level {threshold}%).",
-                    app_name="Ciao Tracker", timeout=8,
-                )
-            except Exception:
-                pass
+        # The Android foreground service posts this notification even when the Activity is closed.
         body = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
         body.add_widget(ui_label("TRACKER BATTERY IS LOW", size=sp(14), bold=True,
                                  color=(1, 0.62, 0.48, 1), height=dp(30)))
@@ -2206,7 +2157,7 @@ class CiaoTrackerApp(App):
             pass
 
     def _flush_button_sequences(self, _dt):
-        """Resolve pending desktop FFE1 events after the double-press window."""
+        """Resolve pending pending FFE1 events after the double-press window."""
         if self.is_android:
             return
         for gesture in self._button_sequencer.flush():
@@ -2278,7 +2229,7 @@ class CiaoTrackerApp(App):
 
         # Android's foreground service already owns the repeating alarm, vibration
         # and actionable system notification. The Kivy popup is only its visible
-        # in-app acknowledgement surface. Desktop uses the bundled local sound.
+        # in-app acknowledgement surface. The Android service owns the alert sound.
         if not native:
             try:
                 from plyer import notification
@@ -2308,14 +2259,6 @@ class CiaoTrackerApp(App):
     def _find_phone_alert_tick(self, _dt):
         if not self._find_phone_alarm_active:
             return False
-        # Android: repeat short vibration pulses. Windows fallback: system alert
-        # sound in case the bundled audio decoder is unavailable.
-        if self._find_phone_sound is None and os.name == "nt":
-            try:
-                import winsound
-                winsound.MessageBeep(winsound.MB_ICONEXCLAMATION)
-            except Exception:
-                pass
         if self.is_android:
             # Repeating vibration is owned by the native foreground service so it
             # continues even while Python/Kivy is paused.
