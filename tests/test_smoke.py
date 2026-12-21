@@ -24,7 +24,11 @@ class TrackerDatabaseTests(unittest.TestCase):
 
     def test_reading_sighting_and_notification_persist(self):
         self.db.update_reading(self.address, battery=91, tx_power=-3, rssi=-58)
-        self.db.record_sighting(self.address, 43.6, -84.7, 6.0, -58)
+        self.db.record_sighting(
+            self.address, 43.6, -84.7, 6.0, -58,
+            source="gps", provider="gps", fix_timestamp="2025-01-01T12:00:00+00:00",
+            altitude_m=240.0, speed_mps=1.5,
+        )
         self.db.record_notification(self.address, "FFE1", b"\x01\x02")
         self.db.record_gatt_read(self.address, "FFE0", "FFE3", b"\x10\x20")
 
@@ -32,6 +36,11 @@ class TrackerDatabaseTests(unittest.TestCase):
         self.assertEqual(tracker["battery"], 91)
         self.assertEqual(tracker["tx_power"], -3)
         self.assertEqual(self.db.sightings()[0]["latitude"], 43.6)
+        latest = self.db.latest_sighting(self.address)
+        self.assertEqual(latest["source"], "gps")
+        self.assertEqual(latest["provider"], "gps")
+        self.assertEqual(latest["altitude_m"], 240.0)
+        self.assertEqual(latest["speed_mps"], 1.5)
         self.assertEqual(self.db.notifications()[0]["payload_hex"], "01 02")
         self.assertEqual(self.db.gatt_reads()[0]["payload_hex"], "10 20")
 
@@ -154,6 +163,43 @@ class BLEConfigurationTests(unittest.TestCase):
 
 
 class DatabaseMigrationTests(unittest.TestCase):
+    def test_existing_sightings_table_gets_location_metadata_columns(self):
+        temp = tempfile.TemporaryDirectory()
+        try:
+            path = Path(temp.name) / "old_sightings.sqlite3"
+            import sqlite3
+            con = sqlite3.connect(path)
+            con.executescript("""
+                CREATE TABLE trackers (
+                    address TEXT PRIMARY KEY, name TEXT NOT NULL,
+                    group_name TEXT NOT NULL DEFAULT 'My trackers', added_at TEXT NOT NULL,
+                    last_seen_at TEXT, battery INTEGER, tx_power INTEGER, rssi INTEGER,
+                    connected INTEGER NOT NULL DEFAULT 0, paused INTEGER NOT NULL DEFAULT 0,
+                    last_lat REAL, last_lon REAL, button_characteristic TEXT,
+                    button_payload_hex TEXT
+                );
+                CREATE TABLE sightings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, address TEXT NOT NULL,
+                    seen_at TEXT NOT NULL, latitude REAL, longitude REAL,
+                    accuracy_m REAL, rssi INTEGER
+                );
+                CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO trackers(address, name, added_at) VALUES('11:22:33:44:55:66', 'Old tag', '2025-01-01');
+                INSERT INTO sightings(address, seen_at, latitude, longitude, accuracy_m, rssi)
+                    VALUES('11:22:33:44:55:66', '2025-01-01T00:00:00+00:00', 43.6, -84.7, 12, -50);
+            """)
+            con.commit()
+            con.close()
+
+            migrated = TrackerDatabase(path)
+            row = migrated.latest_sighting("11:22:33:44:55:66")
+            self.assertEqual(row["latitude"], 43.6)
+            self.assertEqual(row["source"], "unknown")
+            self.assertIsNone(row["provider"])
+            self.assertIn("speed_mps", row)
+        finally:
+            temp.cleanup()
+
     def test_v1_database_gets_low_battery_column_and_defaults(self):
         temp = tempfile.TemporaryDirectory()
         try:
