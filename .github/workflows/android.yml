@@ -230,7 +230,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ciao-tracker-v1.8.2-android-${{ github.run_number }}
+          name: ciao-tracker-v1.8.3-android-${{ github.run_number }}
           path: |
             bin/*.apk
             build.log
