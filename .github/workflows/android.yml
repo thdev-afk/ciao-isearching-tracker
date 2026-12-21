@@ -1,4 +1,4 @@
-name: Build Ciao Tracker V1.8.1 Android APK
+name: Build Ciao Tracker V1.8.2 Android APK
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build V1.8.1 debug APK (ARM64)
+    name: Build V1.8.2 debug APK (ARM64)
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -80,22 +80,53 @@ jobs:
         with:
           packages: 'platform-tools platforms;android-36 build-tools;36.0.0'
 
-      - name: Make SDK manager compatible with Buildozer and verify AIDL
+      - name: Normalize Android command-line tools for Buildozer and python-for-android
         shell: bash
         run: |
           set -euxo pipefail
           SDK_ROOT="$HOME/.buildozer/android/platform/android-sdk"
-          SDKMANAGER="$(command -v sdkmanager)"
+          CMDLINE_ROOT="$SDK_ROOT/cmdline-tools"
+
+          # setup-android currently installs tools in a versioned directory
+          # such as cmdline-tools/22.0/bin. python-for-android's get_targets()
+          # expects cmdline-tools/latest/bin/avdmanager (or tools/bin/avdmanager).
+          SDKMANAGER="$(find "$CMDLINE_ROOT" -mindepth 3 -maxdepth 3 -type f -name sdkmanager -print -quit)"
+          test -n "$SDKMANAGER"
           test -x "$SDKMANAGER"
-          # Current command-line tools place sdkmanager under cmdline-tools;
-          # Buildozer's SDK helper looks for the legacy tools/bin path.
+          CMDLINE_BIN="$(dirname "$SDKMANAGER")"
+          CMDLINE_VERSION_DIR="$(dirname "$CMDLINE_BIN")"
+          AVDMANAGER="$CMDLINE_BIN/avdmanager"
+          test -x "$AVDMANAGER"
+
+          LATEST_DIR="$CMDLINE_ROOT/latest"
+          if [[ ! -x "$LATEST_DIR/bin/sdkmanager" || ! -x "$LATEST_DIR/bin/avdmanager" ]]; then
+            if [[ -e "$LATEST_DIR" || -L "$LATEST_DIR" ]]; then
+              rm -rf "$LATEST_DIR"
+            fi
+            if [[ "$(basename "$CMDLINE_VERSION_DIR")" == "latest" ]]; then
+              echo "Command-line tools are already in latest/, but required executables are missing." >&2
+              exit 1
+            fi
+            ln -s "$CMDLINE_VERSION_DIR" "$LATEST_DIR"
+          fi
+
+          # Buildozer's SDK helper uses the older tools/bin/sdkmanager path;
+          # python-for-android also accepts tools/bin/avdmanager.
           mkdir -p "$SDK_ROOT/tools/bin"
-          ln -sf "$SDKMANAGER" "$SDK_ROOT/tools/bin/sdkmanager"
-          # setup-android accepts the SDK licenses before installing packages.
-          "$SDKMANAGER" --sdk_root="$SDK_ROOT" --list_installed
+          ln -sfn "$LATEST_DIR/bin/sdkmanager" "$SDK_ROOT/tools/bin/sdkmanager"
+          ln -sfn "$LATEST_DIR/bin/avdmanager" "$SDK_ROOT/tools/bin/avdmanager"
+          echo "$LATEST_DIR/bin" >> "$GITHUB_PATH"
+          echo "$SDK_ROOT/tools/bin" >> "$GITHUB_PATH"
+
+          echo "SDK root: $SDK_ROOT"
+          echo "Command-line tools: $(readlink -f "$LATEST_DIR")"
+          "$SDK_ROOT/tools/bin/sdkmanager" --version
+          "$LATEST_DIR/bin/avdmanager" list target
+
           echo "Installed AIDL binaries:"
           find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f -name aidl -print
           test -n "$(find "$SDK_ROOT/build-tools" -mindepth 2 -maxdepth 2 -type f -name aidl -print -quit)"
+          test -x "$LATEST_DIR/bin/avdmanager"
 
       - name: Set up Python for python-for-android develop
         uses: actions/setup-python@v7
@@ -117,7 +148,7 @@ jobs:
           test -f buildozer.spec
           grep -q '^p4a.branch = develop$' buildozer.spec
           grep -q '^android.api = 36$' buildozer.spec
-          grep -q '^android.ndk = 29$' buildozer.spec
+          grep -q '^android.ndk = 28c$' buildozer.spec
           grep -q '^android.archs = arm64-v8a$' buildozer.spec
           grep -q '^requirements = python3==3.14.2,hostpython3==3.14.2,' buildozer.spec
           echo "Build configuration:" 
@@ -154,7 +185,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ciao-tracker-v1.8.1-android-${{ github.run_number }}
+          name: ciao-tracker-v1.8.2-android-${{ github.run_number }}
           path: |
             bin/*.apk
             build.log

@@ -9,7 +9,7 @@ and its WSL virtual disk do not store the Android SDK, NDK, or intermediate file
 - Python host environment: 3.14.2
 - python-for-android: `develop`
 - Android API: 36
-- Android NDK: 29
+- Android NDK: 28c (P4A recommended)
 - Android minimum API: 26
 - ABI: `arm64-v8a` only, to keep the first cloud build smaller
 - Output: debug APK uploaded as a GitHub Actions artifact
@@ -35,7 +35,7 @@ workflow folder):
 2. In GitHub Desktop, choose **File → Add local repository** and select the extracted
    `Ciao_iSearching_Tracker_v1_8` folder. If it says this is not a repository,
    choose **create a repository** in that existing folder.
-3. Make the first commit with a message such as `Add Ciao Tracker V1.8.0`.
+3. Make the first commit with a message such as `Add Ciao Tracker V1.8.2`.
 4. Publish the repository to GitHub and choose **Private**.
 
 Alternatively, with Git installed, open PowerShell in the extracted project folder:
@@ -43,7 +43,7 @@ Alternatively, with Git installed, open PowerShell in the extracted project fold
 ```powershell
 git init -b main
 git add .
-git commit -m "Add Ciao Tracker V1.8.0"
+git commit -m "Add Ciao Tracker V1.8.2"
 git remote add origin https://github.com/YOUR-USERNAME/ciao-isearching-tracker.git
 git push -u origin main
 ```
@@ -93,3 +93,18 @@ plan), not another WSL build on the full Windows drive.
 A successful APK build only proves that packaging completed. The APK still needs
 testing on the actual Android phone, especially BLE permissions, the foreground
 service, background reconnection, button timing, camera, and notifications.
+
+
+## V1.8.2 SDK command-line tools compatibility
+
+The workflow locates the installed `sdkmanager` and `avdmanager`, creates a
+`cmdline-tools/latest` alias to the runner's versioned command-line tools folder,
+and creates legacy `tools/bin` links for both commands. The workflow checks that
+`avdmanager list target` succeeds before starting the Python-for-Android build.
+
+V1.8.2 uses NDK r28c, currently recommended by the P4A develop branch. It
+normalizes the SDK command-line tool directory by linking the installed version
+(e.g. `cmdline-tools/22.0`) as `cmdline-tools/latest` and adds `sdkmanager` and
+`avdmanager` links under `tools/bin`. This is required because P4A's target lookup
+checks for `avdmanager` at `cmdline-tools/latest/bin/avdmanager` or
+`tools/bin/avdmanager`; seeing `sdkmanager` on `PATH` alone is not sufficient.

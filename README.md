@@ -1,4 +1,4 @@
-# Ciao iSearching Tracker — V1.8.0
+# Ciao iSearching Tracker — V1.8.2
 
 A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetooth Low Energy trackers. Windows is supported for development and protocol diagnostics; Android is the target for phone GPS, camera and persistent Bluetooth monitoring.
 
@@ -180,3 +180,19 @@ ARM64 first to reduce storage use. The project has not yet been phone-tested.
 ## V1.8.1 cloud build note
 
 The GitHub Actions workflow now installs the Android SDK into Buildozer's own SDK directory, accepts Android SDK licenses, exposes `sdkmanager` at the path expected by Buildozer, and verifies that the Android Build Tools `aidl` executable exists before compilation. `aidl` is an Android SDK Build Tools utility; it is not a Python package or an app permission.
+
+
+## V1.8.2 cloud build compatibility fix
+
+The GitHub Actions workflow now normalizes Android command-line tools into both
+layouts expected by the current toolchain: `cmdline-tools/latest/bin` for
+python-for-android's `avdmanager` target lookup, and `tools/bin` compatibility
+links for Buildozer/python-for-android. This fixes the SDK lookup failure seen
+when setup-android installs the command-line tools in a versioned directory
+such as `cmdline-tools/22.0`.
+
+
+The V1.8.2 cloud workflow uses python-for-android's currently recommended NDK
+release, r28c. It also creates both the `cmdline-tools/latest` path needed for
+P4A's `avdmanager` target detection and the legacy `tools/bin` links used by
+Buildozer/P4A SDK helpers.

@@ -7,7 +7,7 @@ source.include_exts = py,kv,png,jpg,jpeg,atlas,md,txt,wav
 android.add_src = android_src
 android.extra_manifest_xml = android_manifest_extra.xml
 android.extra_manifest_application_arguments = android_manifest_application.xml
-version = 1.8.1
+version = 1.8.2
 # Cloud Android builds use the python-for-android develop branch.
 # Keep python3 and hostpython3 on the same version.
 p4a.branch = develop
@@ -20,7 +20,7 @@ android.window_softinput_mode = adjustResize
 android.permissions = INTERNET,BLUETOOTH,BLUETOOTH_ADMIN,BLUETOOTH_SCAN,BLUETOOTH_CONNECT,ACCESS_FINE_LOCATION,ACCESS_COARSE_LOCATION,CAMERA,POST_NOTIFICATIONS,VIBRATE,FOREGROUND_SERVICE,FOREGROUND_SERVICE_CONNECTED_DEVICE
 android.api = 36
 android.minapi = 26
-android.ndk = 29
+android.ndk = 28c
 # Start with 64-bit ARM to reduce cloud runner disk use. Add armeabi-v7a later
 # only if the target phone is confirmed to require a 32-bit APK.
 android.archs = arm64-v8a
