@@ -6,6 +6,9 @@ from datetime import datetime
 from pathlib import Path
 from functools import partial
 import time
+import threading
+
+from ciao_tracker.github_updater import APP_VERSION, check_latest_release, is_newer_version, open_release_url
 
 # On Windows, explicitly select Kivy's OpenCV camera backend. This prevents
 # Kivy from probing Raspberry Pi (picamera) and Linux GStreamer (gi) providers.
@@ -1141,10 +1144,78 @@ class CiaoTrackerApp(App):
             reads.add_widget(ui_label(f"{row['tracker_name']}  /  {row['characteristic_uuid']}\n{row['payload_hex']}", size=sp(9), color=TEXT, height=dp(42)))
         layout.add_widget(reads)
 
+        updater = Panel(orientation="vertical", size_hint_y=None, height=dp(132), fill=PANEL_ALT)
+        updater.add_widget(ui_label("APP UPDATES", size=sp(13), bold=True, height=dp(25)))
+        self.update_status_label = ui_label(
+            f"Installed version {APP_VERSION}. Check GitHub for the latest release.",
+            size=sp(9), color=MUTED, height=dp(31))
+        updater.add_widget(self.update_status_label)
+        update_buttons = GridLayout(cols=2, size_hint_y=None, height=dp(42), spacing=dp(8))
+        self.update_check_button = RoundedButton(
+            "CHECK FOR UPDATES", self._check_github_updates,
+            tone="primary", height=dp(41), font_size=sp(9))
+        self.update_download_button = RoundedButton(
+            "OPEN DOWNLOAD", self._open_github_update,
+            tone="success", height=dp(41), font_size=sp(9), disabled=True)
+        update_buttons.add_widget(self.update_check_button)
+        update_buttons.add_widget(self.update_download_button)
+        updater.add_widget(update_buttons)
+        layout.add_widget(updater)
+
         about = Panel(orientation="vertical", size_hint_y=None, height=dp(100), fill=PANEL_ALT)
-        about.add_widget(ui_label("CIAO TRACKER  •  VERSION 1.6", size=sp(12), bold=True, height=dp(24)))
+        about.add_widget(ui_label(f"CIAO TRACKER  •  VERSION {APP_VERSION}", size=sp(12), bold=True, height=dp(24)))
         about.add_widget(ui_label("Button mapping: FFE1 is the press event; double press is two FFE1 events within 450 ms. 2A19 is battery only. Raw bytes and timing remain available for diagnostics.", size=sp(9), color=MUTED, height=dp(43)))
         layout.add_widget(about)
+
+    def _check_github_updates(self, *_):
+        if getattr(self, "_update_check_running", False):
+            return
+        self._update_check_running = True
+        self.update_check_button.disabled = True
+        self.update_status_label.text = "Checking the latest public GitHub release..."
+
+        def worker():
+            try:
+                release = check_latest_release()
+                error = None
+            except Exception as exc:
+                release, error = None, str(exc)
+
+            def finish(_dt):
+                self._update_check_running = False
+                self.update_check_button.disabled = False
+                if error:
+                    self.update_status_label.text = f"Update check failed: {error[:150]}"
+                    self._latest_release_url = None
+                    self.update_download_button.disabled = True
+                    return
+                self._latest_release_url = release.get("apk_url") or release.get("release_url")
+                latest = release.get("version", "unknown")
+                if is_newer_version(latest, APP_VERSION):
+                    self.update_status_label.text = (
+                        f"Update available: {latest}. Open the GitHub APK download; "
+                        "Android will ask you to confirm installation."
+                    )
+                    self.update_download_button.text = "DOWNLOAD UPDATE"
+                    self.update_download_button.disabled = not bool(self._latest_release_url)
+                else:
+                    self.update_status_label.text = f"You have the latest version ({APP_VERSION})."
+                    self.update_download_button.text = "OPEN GITHUB RELEASE"
+                    self.update_download_button.disabled = not bool(self._latest_release_url)
+
+            Clock.schedule_once(finish, 0)
+
+        threading.Thread(target=worker, name="github-update-check", daemon=True).start()
+
+    def _open_github_update(self, *_):
+        url = getattr(self, "_latest_release_url", None)
+        if not url:
+            self._popup("No update link", "Check GitHub for updates first.")
+            return
+        try:
+            open_release_url(url)
+        except Exception as exc:
+            self._popup("Could not open update", str(exc))
 
     def _refresh_signal_target_options(self):
         """Refresh the selector from current live connection state."""
