@@ -1101,7 +1101,7 @@ class CiaoTrackerApp(App):
         prefs = Panel(orientation="vertical", size_hint_y=None, height=dp(242), fill=PANEL)
         prefs.add_widget(ui_label("TRACKER PREFERENCES", size=sp(14), bold=True, height=dp(27)))
         radius_row = GridLayout(cols=2, size_hint_y=None, height=dp(41), spacing=dp(8))
-        radius_row.add_widget(ui_label("Phone movement before new history point (m)", size=sp(9), color=MUTED, height=dp(40)))
+        radius_row.add_widget(ui_label("Movement threshold for new point (m)", size=sp(9), color=MUTED, height=dp(40)))
         self.radius_input = self._styled_input(self.db.setting("location_radius_m", "50"), "50")
         self.radius_input.input_filter = "int"
         radius_row.add_widget(self.radius_input)
