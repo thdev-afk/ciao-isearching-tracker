@@ -161,7 +161,16 @@ public final class TrackerForegroundService extends Service {
         findPhoneEnabled = preferences.getBoolean("find_phone_enabled", true);
         batteryAlertsEnabled = preferences.getBoolean("battery_alerts_enabled", true);
         batteryThreshold = preferences.getInt("battery_threshold", 20);
-        bridge = new BluetoothBridge(this);
+        try {
+            bridge = new BluetoothBridge(this);
+        } catch (RuntimeException ex) {
+            // A service initialization problem must be reported to the app,
+            // not crash the entire Android process.
+            JSONObject e = event("error");
+            put(e, "message", "Bluetooth service initialization failed: " + ex.getMessage());
+            enqueueEvent(e);
+            bridge = null;
+        }
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -204,9 +213,21 @@ public final class TrackerForegroundService extends Service {
                     .putInt("battery_threshold", batteryThreshold).apply();
             stopIfNoDesiredTrackers();
         } else if (ACTION_SCAN.equals(action)) {
-            if (bridge != null) bridge.startScan(bleListener, Math.max(3, Math.min(30, value)));
+            if (bridge == null) {
+                bleListener.onError("Bluetooth service is not available. Close and reopen Ciao Tracker, then try again.");
+            } else {
+                try {
+                    bridge.startScan(bleListener, Math.max(3, Math.min(30, value)));
+                } catch (RuntimeException ex) {
+                    bleListener.onError("Nearby scan failed safely: " + ex.getMessage());
+                }
+            }
         } else if (ACTION_SCAN_STOP.equals(action)) {
-            if (bridge != null) bridge.stopScan();
+            try {
+                if (bridge != null) bridge.stopScan();
+            } catch (RuntimeException ex) {
+                bleListener.onError("Could not stop nearby scan: " + ex.getMessage());
+            }
             stopIfNoDesiredTrackers();
         } else if (ACTION_CONNECT.equals(action)) {
             if (address.isEmpty()) return START_NOT_STICKY;
