@@ -1,4 +1,11 @@
-# Ciao iSearching Tracker — V1.10.2
+# Ciao iSearching Tracker — V1.10.3
+
+## V1.10.3 ring-control build correction
+
+- Complete the Android native and desktop start/stop implementations used by the STOP RING card control. The tracker alert now stays active until a level-zero stop command is sent.
+- Keep a stop request serialized ahead of a deliberate Android disconnect so the tracker receives its cancel command while the GATT link is still open.
+- Show tracker-specific failures when a start or stop write is rejected, and clear the app's per-tracker ringing state when that occurs.
+
 
 ## V1.10.2 continuous tracker ringing
 

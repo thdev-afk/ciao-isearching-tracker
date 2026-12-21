@@ -307,14 +307,17 @@ class DesktopBLEManager:
         for address in list(self.clients):
             self.disconnect(address)
 
-    def ring_tracker(self, address: str, duration: float = 1.5) -> None:
-        """Use the Bluetooth SIG Immediate Alert service, not a vendor command."""
-        self._submit(self._ring_tracker(address, duration))
+    def ring_tracker(self, address: str) -> None:
+        """Start Immediate Alert level 2 until stop_ring_tracker is called."""
+        self._submit(self._ring_tracker(address))
 
-    async def _ring_tracker(self, address: str, duration: float) -> None:
+    async def _ring_tracker(self, address: str) -> None:
+        if address in self._ringing_addresses:
+            return
         client = self.clients.get(address)
         if client is None or not getattr(client, "is_connected", False):
-            self._send("error", message="Connect to this tracker before asking it to ring.")
+            self._send("ring_error", address=address,
+                       message="Connect to this tracker before asking it to ring.")
             return
         try:
             alert_service = client.services.get_service(IMMEDIATE_ALERT_SERVICE)
@@ -325,12 +328,39 @@ class DesktopBLEManager:
                 raise RuntimeError("Immediate Alert characteristic 2A06 was not found under service 1802.")
             response = "write" in characteristic.properties
             await client.write_gatt_char(characteristic, b"\x02", response=response)
+            self._ringing_addresses.add(address)
             self._send("ring_started", address=address, method="standard 1802/2A06")
-            await asyncio.sleep(max(0.5, min(float(duration), 5.0)))
+        except Exception as exc:
+            self._ringing_addresses.discard(address)
+            self._send("ring_error", address=address,
+                       message=f"Standard tracker alert failed: {exc}")
+
+    def stop_ring_tracker(self, address: str) -> None:
+        self._submit(self._stop_ring_tracker(address))
+
+    async def _stop_ring_tracker(self, address: str) -> None:
+        client = self.clients.get(address)
+        if client is None or not getattr(client, "is_connected", False):
+            self._ringing_addresses.discard(address)
+            self._send("ring_error", address=address,
+                       message="The tracker is disconnected, so the stop command could not be sent.")
+            return
+        try:
+            alert_service = client.services.get_service(IMMEDIATE_ALERT_SERVICE)
+            characteristic = (
+                alert_service.get_characteristic(ALERT_LEVEL_UUID)
+                if alert_service is not None else None
+            )
+            if characteristic is None:
+                raise RuntimeError("Immediate Alert characteristic 2A06 was not found under service 1802.")
+            response = "write" in characteristic.properties
             await client.write_gatt_char(characteristic, b"\x00", response=response)
+            self._ringing_addresses.discard(address)
             self._send("ring_stopped", address=address)
         except Exception as exc:
-            self._send("error", message=f"Standard tracker alert failed: {exc}")
+            self._ringing_addresses.discard(address)
+            self._send("ring_error", address=address,
+                       message=f"Could not stop the tracker alert: {exc}")
 
     def shutdown(self) -> None:
         if not self._running:
@@ -346,6 +376,11 @@ class DesktopBLEManager:
                         pass
             if self._auto_task is not None:
                 self._auto_task.cancel()
+            for address in list(self._ringing_addresses):
+                try:
+                    await self._stop_ring_tracker(address)
+                except Exception:
+                    pass
             for address, client in list(self.clients.items()):
                 try:
                     await client.disconnect()

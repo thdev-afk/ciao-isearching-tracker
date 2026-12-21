@@ -51,6 +51,7 @@ public final class BluetoothBridge {
         void onCharacteristic(String address, String serviceUuid, String uuid,
                               byte[] value, String operation, int status);
         void onRing(String address, String state);
+        void onRingFailed(String address, String message);
         void onError(String message);
     }
 
@@ -73,6 +74,7 @@ public final class BluetoothBridge {
     private final Map<String, BluetoothGatt> gatts = new ConcurrentHashMap<>();
     private final Map<String, Queue<Runnable>> operationQueues = new ConcurrentHashMap<>();
     private final Set<String> operationBusy = Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
+    private final Set<String> ringingAddresses = ConcurrentHashMap.newKeySet();
     private volatile EventListener listener;
     private BluetoothLeScanner scanner;
     private ScanCallback scanCallback;
@@ -221,6 +223,7 @@ public final class BluetoothBridge {
                         if (!started) error("Android could not start GATT service discovery for " + mac);
                     } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                         gatts.remove(mac);
+                        ringingAddresses.remove(mac);
                         operationQueues.remove(mac);
                         operationBusy.remove(mac);
                         if (listener != null) listener.onDisconnected(mac, status);
@@ -473,19 +476,49 @@ public final class BluetoothBridge {
         return null;
     }
 
-    /** Start/stop the tracker buzzer using only the standard Immediate Alert service. */
-    public void ringTracker(String address, int durationMs) {
+    /** Start Immediate Alert level 2 and leave it active until stopRingTracker(). */
+    public void ringTracker(String address) {
+        if (address == null || !ringingAddresses.add(address)) return;
         BluetoothGatt gatt = gatts.get(address);
-        if (gatt == null) { error("No active GATT connection for " + address); return; }
-        BluetoothGattService service = gatt.getService(IMMEDIATE_ALERT_SERVICE);
-        BluetoothGattCharacteristic characteristic = service == null ? null : service.getCharacteristic(ALERT_LEVEL);
+        BluetoothGattCharacteristic characteristic = alertCharacteristic(gatt, address);
         if (characteristic == null) {
-            error("Standard Immediate Alert 1802/2A06 is not available on this tracker.");
+            ringingAddresses.remove(address);
             return;
         }
         enqueueAlertWrite(gatt, characteristic, (byte) 0x02, "started");
-        handler.postDelayed(() -> enqueueAlertWrite(gatt, characteristic, (byte) 0x00, "stopped"),
-                Math.max(500, Math.min(5000, durationMs)));
+    }
+
+    /** Send Immediate Alert level 0 to cancel this tracker's alert. */
+    public void stopRingTracker(String address) {
+        if (address == null) return;
+        ringingAddresses.remove(address);
+        BluetoothGatt gatt = gatts.get(address);
+        BluetoothGattCharacteristic characteristic = alertCharacteristic(gatt, address);
+        if (characteristic == null) return;
+        enqueueAlertWrite(gatt, characteristic, (byte) 0x00, "stopped");
+    }
+
+    private BluetoothGattCharacteristic alertCharacteristic(BluetoothGatt gatt, String address) {
+        if (gatt == null) {
+            ringFailed(address, "No active GATT connection for " + address);
+            return null;
+        }
+        BluetoothGattService service = gatt.getService(IMMEDIATE_ALERT_SERVICE);
+        BluetoothGattCharacteristic characteristic = service == null
+                ? null : service.getCharacteristic(ALERT_LEVEL);
+        if (characteristic == null) {
+            ringFailed(address, "Standard Immediate Alert 1802/2A06 is not available on this tracker.");
+        }
+        return characteristic;
+    }
+
+    private void ringFailed(String address, String message) {
+        EventListener active = listener;
+        if (active != null) {
+            try { active.onRingFailed(address, message); } catch (Exception ignored) { }
+        } else {
+            error(message);
+        }
     }
 
     private void enqueueAlertWrite(BluetoothGatt gatt, BluetoothGattCharacteristic characteristic,
@@ -511,6 +544,18 @@ public final class BluetoothBridge {
     public void disconnect(String address) {
         BluetoothGatt gatt = gatts.get(address);
         if (gatt == null) return;
+        if (ringingAddresses.contains(address)) {
+            // Queue level-zero alert before disconnecting; the GATT operation
+            // queue waits for the write callback before closing this connection.
+            stopRingTracker(address);
+            enqueue(gatt, () -> {
+                try { gatt.disconnect(); }
+                catch (Exception ex) { error("Disconnect failed: " + ex.getMessage()); }
+                finishOperation(gatt);
+            });
+            runNext(gatt);
+            return;
+        }
         try { gatt.disconnect(); }
         catch (Exception ex) { error("Disconnect failed: " + ex.getMessage()); }
     }
