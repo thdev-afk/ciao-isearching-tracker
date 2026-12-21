@@ -6,7 +6,7 @@
 - Add a regression test covering the Android download-status query binding.
 
 
-## V1.9.1 Android permission and crash hardening
+## V1.9.0 Android permission and crash hardening
 
 - Re-check and request any missing Android runtime permissions on every launch; the prior saved flag can no longer suppress a missing Nearby Devices permission.
 - Defer native Bluetooth service attachment until Nearby Devices permission is granted, including when permission is granted later from the Scan or Connect action.
