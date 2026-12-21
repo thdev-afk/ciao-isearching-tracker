@@ -276,6 +276,7 @@ class CiaoTrackerApp(App):
         self.current_tab = "Trackers"
         self.scan_results: dict[str, dict] = {}
         self.selected_addresses: set[str] = set()
+        self._ringing_addresses: set[str] = set()
         self._connecting_addresses: set[str] = set()
         # A manual Disconnect suppresses automatic reconnect until the user
         # presses Connect/Resume or restarts the app. PAUSE is the persistent opt-out.
@@ -888,8 +889,11 @@ class CiaoTrackerApp(App):
                     partial(self._toggle_connect, tracker),
                     tone="warning" if is_connected else "success", height=dp(39),
                     font_size=sp(9), disabled=connecting or (is_paused and not is_connected)))
+                is_ringing = address in self._ringing_addresses
                 primary.add_widget(RoundedButton(
-                    "RING TAG", partial(self._ring_tracker, tracker), tone="primary",
+                    "STOP RING" if is_ringing else "RING TAG",
+                    partial(self._ring_tracker, tracker),
+                    tone="danger" if is_ringing else "primary",
                     height=dp(39), font_size=sp(9), disabled=not is_connected))
                 card.add_widget(primary)
 
@@ -1027,8 +1031,25 @@ class CiaoTrackerApp(App):
             reconnect(True)
 
     def _ring_tracker(self, tracker, *_):
-        self.ble.ring_tracker(tracker["address"])
-        self._set_status(f"Asking {tracker['name']} to ring…")
+        address = tracker["address"]
+        name = tracker.get("name") or address
+        if address in self._ringing_addresses:
+            try:
+                self.ble.stop_ring_tracker(address)
+                self._ringing_addresses.discard(address)
+                self._set_status(f"Stopping {name}…")
+            except Exception as exc:
+                self._set_status(f"Could not stop {name}: {exc}")
+        else:
+            try:
+                self._ringing_addresses.add(address)
+                self.ble.ring_tracker(address)
+                self._set_status(f"{name} is ringing. Press STOP RING to cancel.")
+            except Exception as exc:
+                self._ringing_addresses.discard(address)
+                self._set_status(f"Could not ring {name}: {exc}")
+        if self.current_tab == "Trackers":
+            self.show_tab("Trackers")
 
     def _rename_tracker(self, tracker, *_):
         body = BoxLayout(orientation="vertical", padding=dp(15), spacing=dp(9))
@@ -2051,6 +2072,7 @@ class CiaoTrackerApp(App):
                 self.show_tab(self.current_tab)
         elif kind == "disconnected":
             self._connecting_addresses.discard(str(address).strip().casefold())
+            self._ringing_addresses.discard(address)
             self.db.set_connected(address, False)
             self._connection_notice = "Tracker disconnected. Android will retry automatically while background monitoring is active." if self.is_android else "Tracker disconnected."
             self._set_status(f"Disconnected: {address}")
@@ -2155,8 +2177,10 @@ class CiaoTrackerApp(App):
                 self.show_tab("Trackers")
         elif kind == "services":
             self._set_status(f"GATT inspected: {len(event.get('characteristics', []))} characteristics")
-        elif kind in {"error", "connect_error", "connect_timeout", "read_error"}:
+        elif kind in {"error", "connect_error", "connect_timeout", "read_error", "ring_error"}:
             message = event.get("message", "Bluetooth issue")
+            if kind == "ring_error" and address:
+                self._ringing_addresses.discard(address)
             if address:
                 self._connecting_addresses.discard(str(address).strip().casefold())
             self._connection_notice = str(message)
@@ -2164,9 +2188,17 @@ class CiaoTrackerApp(App):
             if self.current_tab == "Trackers":
                 self.show_tab("Trackers")
         elif kind == "ring_started":
-            self._set_status("Tracker alert started using standard Immediate Alert")
+            if address:
+                self._ringing_addresses.add(address)
+            self._set_status("Tracker is ringing. Use STOP RING on its card to cancel.")
+            if self.current_tab == "Trackers":
+                self.show_tab("Trackers")
         elif kind == "ring_stopped":
+            if address:
+                self._ringing_addresses.discard(address)
             self._set_status("Tracker alert stopped")
+            if self.current_tab == "Trackers":
+                self.show_tab("Trackers")
         elif kind == "subscribed":
             self._set_status(f"Listening to {short_uuid(event.get('uuid', ''))}")
         elif kind == "service_poll_error":

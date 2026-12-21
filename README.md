@@ -1,4 +1,12 @@
-# Ciao iSearching Tracker — V1.10.1
+# Ciao iSearching Tracker — V1.10.2
+
+## V1.10.2 continuous tracker ringing
+
+- Ring Tag sends standard Immediate Alert level 2 and stays active until you press STOP RING. The app no longer sends an automatic stop after a few seconds.
+- Each saved tracker has its own ring/stop state, so multiple tags can be controlled independently.
+- STOP RING sends standard Immediate Alert level 0. A deliberate disconnect also attempts to send the stop command before closing the GATT connection.
+- Android and desktop use the same explicit start/stop behavior; no vendor-specific BLE writes are added.
+
 
 ## V1.10.1 multi-tracker and map improvements
 
@@ -97,7 +105,7 @@ A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetoot
 | `2A19` under standard Battery Service `180F` | Battery percentage only; update battery meter and low-battery alerts |
 | `FF03` / `AE02` | Retained in the raw protocol log; not assigned a button action |
 
-The app uses notification timing, not guessed payload bytes, to identify a double press. The 450 ms timing window can be tuned later if testing shows that this tracker firmware sends button notifications more slowly. No vendor-specific write is performed. The optional **Ring tracker** command uses only the standard Bluetooth SIG Immediate Alert service `1802/2A06`.
+The app uses notification timing, not guessed payload bytes, to identify a double press. The 450 ms timing window can be tuned later if testing shows that this tracker firmware sends button notifications more slowly. No vendor-specific write is performed. The **Ring tracker** command uses only the standard Bluetooth SIG Immediate Alert service `1802/2A06`. Ringing continues until you press **STOP RING** on that tracker's card; STOP sends alert level `0x00`, while starting sends `0x02`. Each tracker can be started and stopped independently.
 
 ## Main app sections
 
@@ -186,7 +194,8 @@ still require installation and testing on the actual device.
 6. Press the tracker once. The Android service should log one FFE1 notification; when Camera is open and Wireless Shutter is enabled, it should take one photo after the 450 ms detection window.
 7. Double-press the tracker. Two FFE1 notifications within 450 ms should start the Find My Phone alarm and vibration. Stop it from the system notification or in-app acknowledgement screen.
 8. Verify 2A19 changes update battery percentage only and never start Find My Phone.
-9. Test battery warning threshold, disconnect/reconnect, phone restart, multiple trackers and battery-saver behavior.
+9. Tap RING TAG and confirm the tracker continues alerting. Tap STOP RING and confirm it stops. Test this independently on each saved tracker.
+10. Test battery warning threshold, disconnect/reconnect, phone restart, multiple trackers and battery-saver behavior.
 
 ## Low-battery alerts
 

@@ -28,6 +28,7 @@ class AndroidBLEManager:
     ACTION_DISCONNECT = "com.ciaotracker.action.DISCONNECT"
     ACTION_DISCONNECT_ALL = "com.ciaotracker.action.DISCONNECT_ALL"
     ACTION_RING = "com.ciaotracker.action.RING"
+    ACTION_STOP_RING = "com.ciaotracker.action.STOP_RING"
     ACTION_STOP_ALARM = "com.ciaotracker.action.STOP_ALARM"
     ACTION_ATTACH = "com.ciaotracker.action.ATTACH"
     ACTION_SET_FIND_ENABLED = "com.ciaotracker.action.SET_FIND_ENABLED"
@@ -156,9 +157,13 @@ class AndroidBLEManager:
     def disconnect_all(self):
         self._command(self.ACTION_DISCONNECT_ALL)
 
-    def ring_tracker(self, address: str, duration: float = 1.5):
-        self._command(self.ACTION_RING, address,
-                      int(max(500, min(5000, float(duration) * 1000))))
+    def ring_tracker(self, address: str):
+        """Start standard Immediate Alert until explicitly stopped."""
+        self._command(self.ACTION_RING, address)
+
+    def stop_ring_tracker(self, address: str):
+        """Send Immediate Alert level 0 to cancel this tracker alert."""
+        self._command(self.ACTION_STOP_RING, address)
 
     def stop_find_phone_alert(self):
         self._command(self.ACTION_STOP_ALARM)

@@ -227,6 +227,7 @@ class DesktopBLEManager:
 
         def disconnected(_client):
             self.clients.pop(address, None)
+            self._ringing_addresses.discard(address)
             self._send("disconnected", address=address)
 
         try:

@@ -278,7 +278,15 @@ public final class BluetoothBridge {
 
                 @Override public void onCharacteristicWrite(BluetoothGatt gatt,
                         BluetoothGattCharacteristic characteristic, int status) {
-                    if (status != BluetoothGatt.GATT_SUCCESS) error("Characteristic write failed (status " + status + ").");
+                    if (status != BluetoothGatt.GATT_SUCCESS) {
+                        if (ALERT_LEVEL.equals(characteristic.getUuid())) {
+                            String address = gatt.getDevice().getAddress();
+                            ringingAddresses.remove(address);
+                            ringFailed(address, "Tracker alert write failed (status " + status + ").");
+                        } else {
+                            error("Characteristic write failed (status " + status + ").");
+                        }
+                    }
                     finishOperation(gatt);
                 }
             };

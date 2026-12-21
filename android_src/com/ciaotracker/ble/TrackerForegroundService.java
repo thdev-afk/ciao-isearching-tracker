@@ -58,6 +58,7 @@ public final class TrackerForegroundService extends Service {
     private static final String ACTION_DISCONNECT = "com.ciaotracker.action.DISCONNECT";
     private static final String ACTION_DISCONNECT_ALL = "com.ciaotracker.action.DISCONNECT_ALL";
     private static final String ACTION_RING = "com.ciaotracker.action.RING";
+    private static final String ACTION_STOP_RING = "com.ciaotracker.action.STOP_RING";
     private static final String ACTION_STOP_ALARM = "com.ciaotracker.action.STOP_ALARM";
     private static final String ACTION_ATTACH = "com.ciaotracker.action.ATTACH";
     private static final String ACTION_SET_FIND_ENABLED = "com.ciaotracker.action.SET_FIND_ENABLED";
@@ -301,7 +302,9 @@ public final class TrackerForegroundService extends Service {
             stopSelf();
         } else if (ACTION_RING.equals(action)) {
             if (!desiredAddresses.isEmpty()) ensureForeground("Sending tracker alert…");
-            if (bridge != null && !address.isEmpty()) bridge.ringTracker(address, Math.max(500, Math.min(5000, value)));
+            if (bridge != null && !address.isEmpty()) bridge.ringTracker(address);
+        } else if (ACTION_STOP_RING.equals(action)) {
+            if (bridge != null && !address.isEmpty()) bridge.stopRingTracker(address);
         } else if (ACTION_STOP_ALARM.equals(action)) {
             stopPhoneAlarm(true);
             stopIfNoDesiredTrackers();
@@ -402,7 +405,16 @@ public final class TrackerForegroundService extends Service {
 
         @Override public void onRing(String address, String state) {
             JSONObject e = event("started".equals(state) ? "ring_started" : "ring_stopped");
-            put(e, "address", address); put(e, "method", "Android standard 1802/2A06"); enqueueEvent(e);
+            put(e, "address", address);
+            put(e, "method", "Android standard 1802/2A06");
+            enqueueEvent(e);
+        }
+
+        @Override public void onRingFailed(String address, String message) {
+            JSONObject e = event("ring_error");
+            put(e, "address", address);
+            put(e, "message", message);
+            enqueueEvent(e);
         }
 
         @Override public void onError(String message) {
