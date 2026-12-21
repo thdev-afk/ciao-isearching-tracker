@@ -39,7 +39,8 @@ from ciao_tracker.ble_manager import create_ble_manager
 from ciao_tracker.ble_desktop import TX_POWER_UUID
 from ciao_tracker.location import (LocationProvider, location_is_usable,
     location_age_seconds, should_record_sighting)
-from ciao_tracker.platform_permissions import (ensure_android_permissions, request_android_permissions,\n    request_startup_permissions, read_startup_permission_status)
+from ciao_tracker.platform_permissions import (ensure_android_permissions, request_android_permissions,
+    request_startup_permissions, read_startup_permission_status)
 from ciao_tracker.signal_lab import describe_capture, compare_capture_events, short_uuid
 from ciao_tracker.button_events import (
     SINGLE_PRESS_UUID, ButtonPressSequencer,
