@@ -45,8 +45,12 @@ public final class TrackerForegroundService extends Service {
     private static final String CHANNEL_MONITOR = "ciao_tracker_monitor";
     private static final String CHANNEL_ALARM = "ciao_tracker_phone_alarm";
     private static final String CHANNEL_BATTERY = "ciao_tracker_low_battery";
+    private static final String CHANNEL_CONNECTIONS = "ciao_tracker_connection_events";
     private static final int NOTIFICATION_MONITOR = 4310;
     private static final int NOTIFICATION_ALARM = 4311;
+    private static final int NOTIFICATION_CONNECTION_BASE = 4400;
+    private static final long CONNECT_TIMEOUT_MS = 25000L;
+    private static final long MAX_RECONNECT_DELAY_MS = 120000L;
 
     private static final String ACTION_SCAN = "com.ciaotracker.action.SCAN";
     private static final String ACTION_SCAN_STOP = "com.ciaotracker.action.SCAN_STOP";
@@ -58,6 +62,7 @@ public final class TrackerForegroundService extends Service {
     private static final String ACTION_ATTACH = "com.ciaotracker.action.ATTACH";
     private static final String ACTION_SET_FIND_ENABLED = "com.ciaotracker.action.SET_FIND_ENABLED";
     private static final String ACTION_SET_BATTERY_ALERTS = "com.ciaotracker.action.SET_BATTERY_ALERTS";
+    private static final String ACTION_SET_TRACKER_NAME = "com.ciaotracker.action.SET_TRACKER_NAME";
 
     private static final ConcurrentLinkedQueue<String> EVENTS = new ConcurrentLinkedQueue<>();
     private static final String UUID_BATTERY_SERVICE = "0000180f-0000-1000-8000-00805f9b34fb";
@@ -70,7 +75,12 @@ public final class TrackerForegroundService extends Service {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Set<String> desiredAddresses = new HashSet<>();
     private final Set<String> connectedAddresses = new HashSet<>();
+    private final Set<String> connectingAddresses = new HashSet<>();
+    private final Set<String> reconnectScheduledAddresses = new HashSet<>();
     private final Map<String, Integer> reconnectAttempts = new HashMap<>();
+    private final Map<String, Runnable> reconnectCallbacks = new HashMap<>();
+    private final Map<String, Runnable> connectionTimeouts = new HashMap<>();
+    private final Map<String, String> trackerNames = new HashMap<>();
     private final Map<String, PendingButtonPress> pendingButtonPresses = new HashMap<>();
 
     private BluetoothBridge bridge;
@@ -108,6 +118,21 @@ public final class TrackerForegroundService extends Service {
             }
         } catch (Exception ex) {
             JSONObject e = event("error"); put(e, "message", "Could not start Bluetooth background service: " + ex.getMessage()); enqueueEvent(e);
+        }
+    }
+
+    /** Store a saved display name for background connection notifications. */
+    public static void setTrackerName(Context context, String address, String name) {
+        Intent intent = new Intent(context, TrackerForegroundService.class);
+        intent.setAction(ACTION_SET_TRACKER_NAME);
+        intent.putExtra("address", address == null ? "" : address);
+        intent.putExtra("name", name == null ? "" : name);
+        try {
+            context.startService(intent);
+        } catch (Exception ex) {
+            JSONObject e = event("error");
+            put(e, "message", "Could not store tracker notification name: " + ex.getMessage());
+            enqueueEvent(e);
         }
     }
 
@@ -158,6 +183,10 @@ public final class TrackerForegroundService extends Service {
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
         Set<String> saved = preferences.getStringSet(KEY_DESIRED, new HashSet<String>());
         if (saved != null) desiredAddresses.addAll(saved);
+        for (String address : desiredAddresses) {
+            String savedName = preferences.getString("tracker_name_" + address, "");
+            if (savedName != null && !savedName.trim().isEmpty()) trackerNames.put(address, savedName);
+        }
         findPhoneEnabled = preferences.getBoolean("find_phone_enabled", true);
         batteryAlertsEnabled = preferences.getBoolean("battery_alerts_enabled", true);
         batteryThreshold = preferences.getInt("battery_threshold", 20);
@@ -200,6 +229,14 @@ public final class TrackerForegroundService extends Service {
             } else {
                 stopSelf();
             }
+        } else if (ACTION_SET_TRACKER_NAME.equals(action)) {
+            String name = intent.getStringExtra("name");
+            if (!address.isEmpty() && name != null && !name.trim().isEmpty()) {
+                trackerNames.put(address, name.trim());
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                        .putString("tracker_name_" + address, name.trim()).apply();
+            }
+            if (desiredAddresses.isEmpty() && connectedAddresses.isEmpty()) stopSelf();
         } else if (ACTION_SET_FIND_ENABLED.equals(action)) {
             findPhoneEnabled = value != 0;
             getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("find_phone_enabled", findPhoneEnabled).apply();
@@ -234,11 +271,14 @@ public final class TrackerForegroundService extends Service {
             desiredAddresses.add(address);
             persistDesiredAddresses();
             ensureForeground("Connecting to tracker…");
-            if (bridge != null) bridge.connect(address, bleListener);
+            beginConnection(address, false);
         } else if (ACTION_DISCONNECT.equals(action)) {
             desiredAddresses.remove(address);
             persistDesiredAddresses();
             reconnectAttempts.remove(address);
+            cancelReconnect(address);
+            cancelConnectionTimeout(address);
+            connectingAddresses.remove(address);
             if (bridge != null) bridge.disconnect(address);
             updateMonitorNotification("Disconnecting tracker…");
             stopIfNoDesiredTrackers();
@@ -247,6 +287,9 @@ public final class TrackerForegroundService extends Service {
             connectedAddresses.clear();
             persistDesiredAddresses();
             reconnectAttempts.clear();
+            for (String pending : new HashSet<>(reconnectCallbacks.keySet())) cancelReconnect(pending);
+            for (String pending : new HashSet<>(connectionTimeouts.keySet())) cancelConnectionTimeout(pending);
+            connectingAddresses.clear();
             stopPhoneAlarm(false);
             if (bridge != null) bridge.disconnectAll();
             stopForegroundCompat();
@@ -276,19 +319,47 @@ public final class TrackerForegroundService extends Service {
         }
 
         @Override public void onConnected(String address) {
-            connectedAddresses.add(address);
-            reconnectAttempts.remove(address);
-            updateMonitorNotification("Monitoring " + connectedAddresses.size() + " tracker(s)");
-            scheduleBatteryPoll();
-            JSONObject e = event("connected"); put(e, "address", address); enqueueEvent(e);
+            handler.post(() -> {
+                cancelConnectionTimeout(address);
+                cancelReconnect(address);
+                connectingAddresses.remove(address);
+                boolean newlyConnected = connectedAddresses.add(address);
+                reconnectAttempts.remove(address);
+                updateMonitorNotification("Monitoring " + connectedAddresses.size() + " tracker(s)");
+                scheduleBatteryPoll();
+                JSONObject e = event("connected"); put(e, "address", address); enqueueEvent(e);
+                if (newlyConnected && desiredAddresses.contains(address)) postConnectionNotification(address, true);
+            });
         }
 
         @Override public void onDisconnected(String address, int status) {
-            flushPendingButtonPress(address);
-            connectedAddresses.remove(address);
-            JSONObject e = event("disconnected"); put(e, "address", address); put(e, "status", status); enqueueEvent(e);
-            if (desiredAddresses.contains(address)) scheduleReconnect(address);
-            else stopIfNoDesiredTrackers();
+            handler.post(() -> {
+                flushPendingButtonPress(address);
+                boolean wasConnected = connectedAddresses.remove(address);
+                connectingAddresses.remove(address);
+                cancelConnectionTimeout(address);
+                JSONObject e = event("disconnected");
+                put(e, "address", address);
+                put(e, "status", status);
+                enqueueEvent(e);
+                // A deliberate disconnect removes the address from desiredAddresses first.
+                if (wasConnected && desiredAddresses.contains(address)) postConnectionNotification(address, false);
+                if (desiredAddresses.contains(address)) scheduleReconnect(address);
+                else stopIfNoDesiredTrackers();
+            });
+        }
+
+        @Override public void onConnectFailed(String address, String message) {
+            handler.post(() -> {
+                cancelConnectionTimeout(address);
+                connectingAddresses.remove(address);
+                JSONObject e = event("connect_error");
+                put(e, "address", address);
+                put(e, "message", message);
+                enqueueEvent(e);
+                if (desiredAddresses.contains(address)) scheduleReconnect(address);
+                else stopIfNoDesiredTrackers();
+            });
         }
 
         @Override public void onServices(String address, String servicesText) {
@@ -413,22 +484,75 @@ public final class TrackerForegroundService extends Service {
         if (!desiredAddresses.isEmpty()) handler.postDelayed(batteryPollRunnable, 30L * 60L * 1000L);
     }
 
+    private void beginConnection(String address, boolean autoConnect) {
+        if (address == null || address.isEmpty() || !desiredAddresses.contains(address)
+                || connectedAddresses.contains(address) || connectingAddresses.contains(address)
+                || bridge == null) return;
+        cancelReconnect(address);
+        connectingAddresses.add(address);
+        updateMonitorNotification(autoConnect
+                ? "Waiting for " + trackerDisplayName(address) + " to return…"
+                : "Connecting to " + trackerDisplayName(address) + "…");
+        // Direct first attempts time out. Auto-connect retries wait for the
+        // peripheral to return and do not need a repeating connection timer.
+        if (!autoConnect) {
+            Runnable timeout = () -> {
+                connectionTimeouts.remove(address);
+                if (desiredAddresses.contains(address) && connectingAddresses.remove(address)) {
+                    if (bridge != null) bridge.cancelConnection(address);
+                    JSONObject e = event("connect_timeout");
+                    put(e, "address", address);
+                    put(e, "message", "Connection attempt timed out; retrying.");
+                    enqueueEvent(e);
+                    scheduleReconnect(address);
+                }
+            };
+            connectionTimeouts.put(address, timeout);
+            handler.postDelayed(timeout, CONNECT_TIMEOUT_MS);
+        }
+        bridge.connect(address, bleListener, autoConnect);
+    }
+
+    private void cancelConnectionTimeout(String address) {
+        Runnable timeout = connectionTimeouts.remove(address);
+        if (timeout != null) handler.removeCallbacks(timeout);
+    }
+
+    private void cancelReconnect(String address) {
+        Runnable retry = reconnectCallbacks.remove(address);
+        if (retry != null) handler.removeCallbacks(retry);
+        reconnectScheduledAddresses.remove(address);
+    }
+
     private void scheduleReconnect(String address) {
+        if (!desiredAddresses.contains(address) || connectedAddresses.contains(address)
+                || reconnectScheduledAddresses.contains(address)) return;
         int attempt = reconnectAttempts.containsKey(address) ? reconnectAttempts.get(address) + 1 : 1;
         reconnectAttempts.put(address, attempt);
-        long delay = Math.min(60000L, 5000L * (1L << Math.min(4, attempt - 1)));
-        updateMonitorNotification("Tracker out of range — reconnecting");
-        handler.postDelayed(() -> {
-            if (desiredAddresses.contains(address) && !connectedAddresses.contains(address) && bridge != null) {
-                bridge.connect(address, bleListener);
+        long delay = Math.min(MAX_RECONNECT_DELAY_MS, 2000L * (1L << Math.min(6, attempt - 1)));
+        updateMonitorNotification("Reconnecting to " + trackerDisplayName(address)
+                + " (attempt " + attempt + ")");
+        reconnectScheduledAddresses.add(address);
+        Runnable retry = () -> {
+            reconnectCallbacks.remove(address);
+            reconnectScheduledAddresses.remove(address);
+            if (desiredAddresses.contains(address) && !connectedAddresses.contains(address)) {
+                beginConnection(address, true);
             }
-        }, delay);
+        };
+        reconnectCallbacks.put(address, retry);
+        handler.postDelayed(retry, delay);
     }
 
     private void reconnectDesiredAddresses() {
-        for (String address : new ArrayList<>(desiredAddresses)) {
-            if (!connectedAddresses.contains(address) && bridge != null) bridge.connect(address, bleListener);
-        }
+        for (String address : new ArrayList<>(desiredAddresses)) beginConnection(address, true);
+    }
+
+    private String trackerDisplayName(String address) {
+        String name = trackerNames.get(address);
+        if (name != null && !name.trim().isEmpty()) return name.trim();
+        if (address == null || address.isEmpty()) return "tracker";
+        return "Tracker …" + address.substring(Math.max(0, address.length() - 5));
     }
 
     private void persistDesiredAddresses() {
@@ -470,6 +594,42 @@ public final class TrackerForegroundService extends Service {
         if (manager != null) manager.notify(NOTIFICATION_MONITOR, buildMonitorNotification(status));
     }
 
+    private void postConnectionNotification(String address, boolean connected) {
+        try {
+            NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (manager == null) return;
+            String name = trackerDisplayName(address);
+            String title = connected ? "Tracker connected" : "Tracker disconnected";
+            String message = connected
+                    ? name + " is connected and being monitored."
+                    : name + " lost connection. Ciao Tracker will keep trying to reconnect.";
+            Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
+            int statePart = connected ? 1 : 0;
+            int notificationId = NOTIFICATION_CONNECTION_BASE
+                    + ((address.hashCode() & 0x00007fff) * 2) + statePart;
+            Notification.Builder builder = notificationBuilder(CHANNEL_CONNECTIONS)
+                    .setSmallIcon(android.R.drawable.ic_dialog_info)
+                    .setContentTitle(title)
+                    .setContentText(message)
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .setAutoCancel(true)
+                    .setOnlyAlertOnce(false)
+                    .setPriority(Notification.PRIORITY_DEFAULT);
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                builder.setDefaults(Notification.DEFAULT_SOUND | Notification.DEFAULT_VIBRATE);
+            }
+            if (launch != null) {
+                PendingIntent openApp = PendingIntent.getActivity(
+                        this, notificationId, launch,
+                        PendingIntent.FLAG_UPDATE_CURRENT | immutableFlag());
+                builder.setContentIntent(openApp);
+            }
+            manager.notify(notificationId, builder.build());
+        } catch (SecurityException ex) {
+            // Android 13+ may suppress alerts until POST_NOTIFICATIONS is granted.
+        } catch (Exception ignored) { }
+    }
+
     private Notification buildMonitorNotification(String status) {
         Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
         PendingIntent openApp = launch == null ? null : PendingIntent.getActivity(
@@ -505,6 +665,13 @@ public final class TrackerForegroundService extends Service {
                 "Low tracker battery", NotificationManager.IMPORTANCE_DEFAULT);
         battery.setDescription("Warns when a connected Ciao tracker battery reaches your chosen level.");
         manager.createNotificationChannel(battery);
+        NotificationChannel connections = new NotificationChannel(
+                CHANNEL_CONNECTIONS, "Tracker connection alerts",
+                NotificationManager.IMPORTANCE_DEFAULT
+        );
+        connections.setDescription("Alerts when a saved tracker connects or unexpectedly disconnects.");
+        connections.enableVibration(true);
+        manager.createNotificationChannel(connections);
     }
 
     private Notification.Builder notificationBuilder(String channel) {

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import logging
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -17,6 +18,10 @@ class TrackerDatabase:
     def __init__(self, database_path: str | Path):
         self.path = Path(database_path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.backup_path = self.path.with_name(
+            self.path.stem + ".safety-backup" + self.path.suffix
+        )
+        self._backup_existing_database()
         self._initialize()
 
     @contextmanager
@@ -34,6 +39,38 @@ class TrackerDatabase:
             raise
         finally:
             connection.close()
+
+    def _backup_existing_database(self) -> None:
+        """Snapshot the existing database before startup schema changes.
+
+        SQLite's backup API includes committed WAL content; copying only the
+        main DB file can omit recently saved tracker or location-history rows.
+        """
+        if not self.path.exists():
+            return
+        temporary = self.backup_path.with_name(self.backup_path.name + ".tmp")
+        source = destination = None
+        try:
+            source = sqlite3.connect(str(self.path), timeout=15)
+            destination = sqlite3.connect(str(temporary), timeout=15)
+            source.backup(destination)
+            destination.commit()
+            destination.close()
+            destination = None
+            source.close()
+            source = None
+            temporary.replace(self.backup_path)
+        except Exception:
+            logging.exception("Could not create pre-update tracker database safety backup")
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
+        finally:
+            if destination is not None:
+                destination.close()
+            if source is not None:
+                source.close()
 
     def _initialize(self) -> None:
         with self._connect() as con:

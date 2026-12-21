@@ -48,6 +48,7 @@ class AndroidBLEManager:
         # no service (and no Bluetooth API) is touched prematurely.
         self._pending_find_phone_enabled = None
         self._pending_battery_alerts = None
+        self._pending_tracker_names: dict[str, str] = {}
 
     def attach(self):
         """Start the native BLE service only after runtime permission is granted."""
@@ -63,6 +64,8 @@ class AndroidBLEManager:
             threshold, enabled = self._pending_battery_alerts
             encoded = max(1, min(50, int(threshold))) + (1000 if enabled else 0)
             self._command(self.ACTION_SET_BATTERY_ALERTS, value=encoded)
+        for address, name in list(self._pending_tracker_names.items()):
+            self.set_tracker_name(address, name)
         return True
 
     def _send(self, kind: str, **data: Any) -> None:
@@ -159,6 +162,22 @@ class AndroidBLEManager:
 
     def stop_find_phone_alert(self):
         self._command(self.ACTION_STOP_ALARM)
+
+    def set_tracker_name(self, address: str, name: str):
+        """Share a saved display name with Android background notifications."""
+        address = str(address or "").strip()
+        name = str(name or "").strip() or "Ciao tracker"
+        if not address:
+            return False
+        self._pending_tracker_names[address] = name
+        if not self._attached:
+            return True
+        try:
+            self.service.setTrackerName(self.activity, address, name)
+            return True
+        except Exception as exc:
+            self._send("error", message=f"Could not update tracker notification name: {exc}")
+            return False
 
     def set_find_phone_enabled(self, enabled: bool):
         self._pending_find_phone_enabled = bool(enabled)

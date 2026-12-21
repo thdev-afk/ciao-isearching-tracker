@@ -13,7 +13,7 @@ import urllib.request
 import webbrowser
 from urllib.parse import urlparse
 
-APP_VERSION = "1.9.1"
+APP_VERSION = "1.10.0"
 GITHUB_REPOSITORY = "thdev-afk/ciao-isearching-tracker"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 

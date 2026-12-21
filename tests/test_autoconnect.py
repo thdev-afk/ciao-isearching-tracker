@@ -49,7 +49,8 @@ class AutoConnectPolicyTests(unittest.TestCase):
         from pathlib import Path
         source = (Path(__file__).parents[1] / "android_src/com/ciaotracker/ble/TrackerForegroundService.java").read_text(encoding="utf-8")
         self.assertIn("desiredAddresses.add(address)", source)
-        self.assertIn("if (desiredAddresses.contains(address)) scheduleReconnect(address)", source)
+        self.assertIn("if (!desiredAddresses.contains(address) || connectedAddresses.contains(address)", source)
+        self.assertIn("beginConnection(address, true)", source)
         self.assertIn("reconnectDesiredAddresses()", source)
 
     def test_android_bridge_avoids_duplicate_gatt_connections(self):
@@ -57,6 +58,37 @@ class AutoConnectPolicyTests(unittest.TestCase):
         source = (Path(__file__).parents[1] / "android_src/com/ciaotracker/ble/BluetoothBridge.java").read_text(encoding="utf-8")
         self.assertIn("if (address != null && gatts.containsKey(address)) return;", source)
 
+    def test_android_connection_notifications_use_saved_names(self):
+        from pathlib import Path
+        source = (Path(__file__).parents[1] / "android_src/com/ciaotracker/ble/TrackerForegroundService.java").read_text(encoding="utf-8")
+        self.assertIn("postConnectionNotification(address, true)", source)
+        self.assertIn("postConnectionNotification(address, false)", source)
+        self.assertIn("CHANNEL_CONNECTIONS", source)
+        self.assertIn("trackerDisplayName(address)", source)
+
+    def test_android_retry_has_timeout_backoff_and_auto_connect(self):
+        from pathlib import Path
+        root = Path(__file__).parents[1]
+        service = (root / "android_src/com/ciaotracker/ble/TrackerForegroundService.java").read_text(encoding="utf-8")
+        bridge = (root / "android_src/com/ciaotracker/ble/BluetoothBridge.java").read_text(encoding="utf-8")
+        self.assertIn("CONNECT_TIMEOUT_MS", service)
+        self.assertIn("MAX_RECONNECT_DELAY_MS", service)
+        self.assertIn("reconnectScheduledAddresses", service)
+        self.assertIn("onConnectFailed(String address, String message)", bridge)
+        self.assertIn("device.connectGatt(context, autoConnect, callback, BluetoothDevice.TRANSPORT_LE)", bridge)
+
+    def test_map_markers_show_tracker_names(self):
+        from pathlib import Path
+        source = (Path(__file__).parents[1] / "main.py").read_text(encoding="utf-8")
+        self.assertIn("class LabeledMapMarker", source)
+        self.assertIn("LATEST LOCATION BY TRACKER", source)
+        self.assertIn("self._set_map_marker(", source)
+
+    def test_android_bridge_passes_tracker_names_to_notifications(self):
+        from pathlib import Path
+        source = (Path(__file__).parents[1] / "ciao_tracker/ble_android.py").read_text(encoding="utf-8")
+        self.assertIn("def set_tracker_name", source)
+        self.assertIn("self.service.setTrackerName", source)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

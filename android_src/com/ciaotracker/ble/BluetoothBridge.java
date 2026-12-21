@@ -46,6 +46,7 @@ public final class BluetoothBridge {
         void onScanFinished();
         void onConnected(String address);
         void onDisconnected(String address, int status);
+        void onConnectFailed(String address, String message);
         void onServices(String address, String servicesText);
         void onCharacteristic(String address, String serviceUuid, String uuid,
                               byte[] value, String operation, int status);
@@ -194,6 +195,11 @@ public final class BluetoothBridge {
     public void stopScan() { stopScanInternal(); }
 
     public void connect(String address, EventListener eventListener) {
+        connect(address, eventListener, false);
+    }
+
+    /** Use Android background auto-connect mode for retries after first contact. */
+    public void connect(String address, EventListener eventListener, boolean autoConnect) {
         this.listener = eventListener;
         try {
             // The service can be asked to restore saved trackers on app launch
@@ -202,7 +208,7 @@ public final class BluetoothBridge {
             if (address != null && gatts.containsKey(address)) return;
             BluetoothAdapter currentAdapter = getAdapterSafely();
             if (currentAdapter == null || !currentAdapter.isEnabled()) {
-                error("Bluetooth is unavailable or switched off.");
+                connectFailed(address, "Bluetooth is unavailable or switched off. Reconnect will retry.");
                 return;
             }
             BluetoothDevice device = currentAdapter.getRemoteDevice(address);
@@ -278,16 +284,37 @@ public final class BluetoothBridge {
             };
             BluetoothGatt gatt;
             if (Build.VERSION.SDK_INT >= 23) {
-                gatt = device.connectGatt(context, false, callback, BluetoothDevice.TRANSPORT_LE);
+                gatt = device.connectGatt(context, autoConnect, callback, BluetoothDevice.TRANSPORT_LE);
             } else {
-                gatt = device.connectGatt(context, false, callback);
+                gatt = device.connectGatt(context, autoConnect, callback);
             }
             if (gatt != null) gatts.put(address, gatt);
-            else error("Android could not create a GATT connection.");
+            else connectFailed(address, "Android could not create a GATT connection.");
         } catch (SecurityException ex) {
-            error("Bluetooth permission is missing: " + ex.getMessage());
+            connectFailed(address, "Bluetooth permission is missing: " + ex.getMessage());
         } catch (Exception ex) {
-            error("Could not connect to " + address + ": " + ex.getMessage());
+            connectFailed(address, "Could not connect to " + address + ": " + ex.getMessage());
+        }
+    }
+
+    private void connectFailed(String address, String message) {
+        EventListener active = listener;
+        if (active != null) {
+            try { active.onConnectFailed(address, message); } catch (Exception ignored) { }
+        } else {
+            error(message);
+        }
+    }
+
+    /** Close a direct GATT attempt that did not reach the connected state. */
+    public void cancelConnection(String address) {
+        if (address == null) return;
+        BluetoothGatt gatt = gatts.remove(address);
+        operationQueues.remove(address);
+        operationBusy.remove(address);
+        if (gatt != null) {
+            try { gatt.disconnect(); } catch (Exception ignored) { }
+            try { gatt.close(); } catch (Exception ignored) { }
         }
     }
 

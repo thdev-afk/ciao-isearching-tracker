@@ -56,6 +56,46 @@ except Exception:
     MAPVIEW_AVAILABLE = False
 
 
+if MAPVIEW_AVAILABLE:
+    class LabeledMapMarker(MapMarker):
+        """Map pin with a persistent tracker-name chip."""
+        def __init__(self, *, lat, lon, label_text, **kwargs):
+            super().__init__(lat=lat, lon=lon, **kwargs)
+            self.name_label = Label(
+                text=str(label_text or "Tracker"),
+                size_hint=(None, None), size=(dp(136), dp(25)),
+                color=TEXT, bold=True, font_size=sp(9),
+                halign="left", valign="middle",
+                shorten=True, shorten_from="right",
+                text_size=(dp(124), dp(23)), padding=(dp(7), dp(2)),
+            )
+            with self.name_label.canvas.before:
+                Color(*PANEL_ALT)
+                self._name_bg = RoundedRectangle(
+                    pos=self.name_label.pos, size=self.name_label.size,
+                    radius=[dp(7)],
+                )
+            self.name_label.bind(
+                pos=self._sync_name_background,
+                size=self._sync_name_background,
+            )
+            self.add_widget(self.name_label)
+            self.bind(pos=self._position_name_label, size=self._position_name_label)
+            self._position_name_label()
+
+        def _position_name_label(self, *_):
+            self.name_label.pos = (
+                self.right - dp(4),
+                self.y + (self.height - self.name_label.height) / 2,
+            )
+
+        def _sync_name_background(self, *_):
+            self._name_bg.pos = self.name_label.pos
+            self._name_bg.size = self.name_label.size
+else:
+    LabeledMapMarker = None
+
+
 # Consistent dark palette. These are intentionally soft rather than high-contrast
 # neon colors, making the desktop app easier to read for long sessions.
 BG = (0.035, 0.047, 0.073, 1)
@@ -216,6 +256,9 @@ class CiaoTrackerApp(App):
         # Clear stale flags at launch; live GATT callbacks set them again.
         self.db.reset_connection_state()
         self.ble = create_ble_manager(self._ble_event_from_thread)
+        if self.is_android and hasattr(self.ble, "set_tracker_name"):
+            for saved_tracker in self.db.trackers():
+                self.ble.set_tracker_name(saved_tracker["address"], saved_tracker["name"])
         try:
             self.ble.set_find_phone_enabled(self.db.setting("find_phone_alerts", "on").lower() == "on")
             self.ble.set_battery_alerts(int(self.db.setting("low_battery_threshold", "20")),
@@ -256,6 +299,7 @@ class CiaoTrackerApp(App):
         self.gps_status = "GPS not started"
         self.camera_widget = None
         self.map_widget = None
+        self._map_markers_by_address: dict[str, object] = {}
         self._last_sighting_time: dict[str, float] = {}
         self._status = "Ready"
         self._update_check_running = False
@@ -637,7 +681,9 @@ class CiaoTrackerApp(App):
             return False
         self._connecting_addresses.add(address)
         name = tracker.get("name") or "saved tracker"
-        self._connection_notice = f"Found {name}. Connecting automatically…"
+        if self.is_android and hasattr(self.ble, "set_tracker_name"):
+            self.ble.set_tracker_name(address, name)
+        self._connection_notice = f"Found {name}. Connecting automatically…
         self._set_status(f"Auto-connecting to {name}…")
         try:
             self.ble.connect(address)
@@ -996,7 +1042,10 @@ class CiaoTrackerApp(App):
         popup.open()
 
     def _save_tracker_edit(self, address, name, group, popup):
-        self.db.rename_tracker(address, name, group)
+        clean_name = str(name or "").strip() or "Ciao tracker"
+        self.db.rename_tracker(address, clean_name, group)
+        if self.is_android and hasattr(self.ble, "set_tracker_name"):
+            self.ble.set_tracker_name(address, clean_name)
         popup.dismiss()
         self.show_tab("Trackers")
 
@@ -1103,23 +1152,61 @@ class CiaoTrackerApp(App):
         self._camera_index = 1 - self._camera_index
         self.show_tab("Camera")
 
+    def _set_map_marker(self, address, latitude, longitude, label_text):
+        """Replace a tracker's old pin with its labeled latest location."""
+        if not MAPVIEW_AVAILABLE or self.map_widget is None:
+            return
+        previous = self._map_markers_by_address.pop(address, None)
+        if previous is not None:
+            try:
+                self.map_widget.remove_marker(previous)
+            except Exception:
+                pass
+        marker = LabeledMapMarker(
+            lat=float(latitude), lon=float(longitude),
+            label_text=label_text or "Tracker",
+        )
+        self.map_widget.add_marker(marker)
+        self._map_markers_by_address[address] = marker
+
     def _build_map(self):
         layout = self._page("Location map", "A sighting uses your phone's location when it detects a tracker.")
         info = Panel(orientation="vertical", size_hint_y=None, height=dp(112), fill=PANEL_ALT)
-        info.add_widget(ui_label("The tracker has no GPS chip", size=sp(12), bold=True, height=dp(24)))
-        info.add_widget(ui_label("Map pins represent the phone's recorded position, not the exact physical position of the tag. Old or inaccurate GPS fixes are excluded from new sightings.", size=sp(10), color=MUTED, height=dp(48)))
+        info.add_widget(ui_label("LATEST LOCATION BY TRACKER", size=sp(12), bold=True, height=dp(24)))
+        info.add_widget(ui_label("Each pin shows its saved tracker name. The map displays the newest usable phone-based location for each tracker; History keeps the full timeline.", size=sp(10), color=MUTED, height=dp(48)))
         layout.add_widget(info)
+        self.map_widget = None
+        self._map_markers_by_address = {}
         if MAPVIEW_AVAILABLE:
             lat = (self.last_location or {}).get("latitude", 43.5978)
             lon = (self.last_location or {}).get("longitude", -84.7675)
             try:
-                self.map_widget = MapView(zoom=13, lat=lat, lon=lon, size_hint_y=None, height=dp(390))
+                self.map_widget = MapView(
+                    zoom=13, lat=lat, lon=lon,
+                    size_hint_y=None, height=dp(390),
+                )
+                # The database returns newest-first. Keep the newest usable
+                # coordinate as the one map pin for each tracker.
                 for sighting in self.db.sightings(limit=400):
-                    if sighting["latitude"] is not None and sighting["longitude"] is not None:
-                        self.map_widget.add_marker(MapMarker(lat=sighting["latitude"], lon=sighting["longitude"]))
+                    address = sighting.get("address")
+                    if not address or address in self._map_markers_by_address:
+                        continue
+                    latitude = sighting.get("latitude")
+                    longitude = sighting.get("longitude")
+                    if latitude is None or longitude is None:
+                        continue
+                    self._set_map_marker(
+                        address, latitude, longitude,
+                        sighting.get("tracker_name") or "Tracker",
+                    )
                 layout.add_widget(self.map_widget)
             except Exception as exc:
-                layout.add_widget(ui_label(f"Map could not initialize: {exc}", color=ORANGE, height=dp(55)))
+                self.map_widget = None
+                self._map_markers_by_address = {}
+                layout.add_widget(ui_label(
+                    f"Map could not initialize: {exc}",
+                    color=ORANGE, height=dp(55),
+                ))
         else:
             missing = Panel(orientation="vertical", size_hint_y=None, height=dp(100), fill=PANEL_ALT)
             missing.add_widget(ui_label("Map component not installed", size=sp(13), bold=True, height=dp(27)))
@@ -2010,7 +2097,7 @@ class CiaoTrackerApp(App):
                 self.show_tab("Trackers")
         elif kind == "services":
             self._set_status(f"GATT inspected: {len(event.get('characteristics', []))} characteristics")
-        elif kind in {"error", "connect_error", "read_error"}:
+        elif kind in {"error", "connect_error", "connect_timeout", "read_error"}:
             message = event.get("message", "Bluetooth issue")
             if address:
                 self._connecting_addresses.discard(address)
@@ -2221,9 +2308,13 @@ class CiaoTrackerApp(App):
             self._last_sighting_time[address] = time.monotonic()
             if self.map_widget is not None and usable and MAPVIEW_AVAILABLE:
                 try:
-                    self.map_widget.add_marker(MapMarker(lat=latitude, lon=longitude))
+                    tracker = self.db.get_tracker(address) or {}
+                    self._set_map_marker(
+                        address, latitude, longitude,
+                        tracker.get("name") or "Tracker",
+                    )
                 except Exception:
-                    pass
+                    logging.exception("Could not refresh labeled map pin for %s", address)
         except Exception as exc:
             self._set_status(f"Could not save location sighting: {exc}")
 

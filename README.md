@@ -1,4 +1,16 @@
-# Ciao iSearching Tracker — V1.9.1
+# Ciao iSearching Tracker — V1.10.0
+
+## V1.10.0 map, reconnection, notifications and data preservation
+
+- Map markers display the saved tracker name and show one pin for each tracker's newest usable phone-based location. The History page keeps every sighting.
+- Android reconnect handles failed and stalled direct connection attempts, deduplicates retries, increases delays up to two minutes, and uses Android BLE auto-connect for background retries when a saved tag returns to range.
+- Android posts named notifications when a saved tracker connects or unexpectedly disconnects. A deliberate manual disconnect does not create a false lost-connection alert.
+- The Android package ID and release signing identity stay unchanged for in-place updates. SQLite makes a safety snapshot with its online backup API before startup schema initialization; existing names, groups, settings, battery readings and location history are then opened in place.
+
+
+## Updating without losing saved information
+
+Install new APKs over the existing app using Android's update prompt. Do not uninstall Ciao Tracker or use Android's Clear storage option; those actions delete the app's private data. The package name and signing key must remain the same for Android to accept an in-place update. The app continues using the same private database path and keeps a SQLite safety copy named `ciao_tracker.safety-backup.db` beside the live database before startup initialization. The safety copy is for recovery and is not a substitute for exporting important information to another device.
 
 ## V1.9.1 Android update download fix
 
