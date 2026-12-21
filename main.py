@@ -1063,7 +1063,8 @@ class CiaoTrackerApp(App):
 
         gps_panel = Panel(orientation="vertical", size_hint_y=None, height=dp(300), fill=PANEL)
         gps_panel.add_widget(ui_label("LOCATION SETTINGS", size=sp(14), bold=True, height=dp(27)))
-        gps_panel.add_widget(ui_label(self.gps_status, size=sp(10), color=MUTED, height=dp(21)))
+        self.gps_status_label = ui_label(self.gps_status, size=sp(10), color=MUTED, height=dp(21))
+        gps_panel.add_widget(self.gps_status_label)
         gps_buttons = GridLayout(cols=2, size_hint_y=None, height=dp(41), spacing=dp(8))
         gps_buttons.add_widget(RoundedButton("START GPS", self._start_gps, tone="success", height=dp(40), font_size=sp(10)))
         gps_buttons.add_widget(RoundedButton("STOP GPS", self._stop_gps, tone="secondary", height=dp(40), font_size=sp(10)))
@@ -1644,6 +1645,9 @@ class CiaoTrackerApp(App):
         self.db.set_setting("last_location_altitude", data.get("altitude_m") if data.get("altitude_m") is not None else "")
         self.db.set_setting("last_location_speed", data.get("speed_mps") if data.get("speed_mps") is not None else "")
         self.gps_status = self._location_summary(self.last_location)
+        gps_label = getattr(self, "gps_status_label", None)
+        if gps_label is not None:
+            gps_label.text = self.gps_status
         if self.map_location_label is not None:
             self.map_location_label.text = self._location_summary(self.last_location)
         if self.map_widget is not None:
@@ -1659,10 +1663,11 @@ class CiaoTrackerApp(App):
         Clock.schedule_once(lambda _dt: self._update_gps_status(message), 0)
 
     def _update_gps_status(self, message):
-        self.gps_status = message
-        self._set_status(message)
-        if self.current_tab == "Settings":
-            self.show_tab("Settings")
+        self.gps_status = str(message)
+        label = getattr(self, "gps_status_label", None)
+        if label is not None:
+            label.text = self.gps_status
+        self._set_status(self.gps_status)
 
     def _ble_event_from_thread(self, event):
         Clock.schedule_once(lambda _dt: self._process_ble_event(event), 0)
