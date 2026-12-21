@@ -17,7 +17,7 @@ class GithubUpdaterTests(unittest.TestCase):
         self.assertTrue(is_newer_version('1.10.0', '1.9.9'))
 
     def test_app_version_is_set(self):
-        self.assertEqual(APP_VERSION, '1.8.3')
+        self.assertEqual(APP_VERSION, '1.8.4')
 
 
 if __name__ == '__main__':
