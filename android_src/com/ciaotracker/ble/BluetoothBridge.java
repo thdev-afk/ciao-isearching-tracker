@@ -78,9 +78,18 @@ public final class BluetoothBridge {
 
     public BluetoothBridge(Context context) {
         this.context = context.getApplicationContext();
-        BluetoothManager manager = (BluetoothManager) this.context.getSystemService(Context.BLUETOOTH_SERVICE);
-        this.adapter = manager == null ? null : manager.getAdapter();
-        if (adapter != null) this.scanner = adapter.getBluetoothLeScanner();
+        BluetoothAdapter selectedAdapter = null;
+        try {
+            BluetoothManager manager = (BluetoothManager) this.context.getSystemService(Context.BLUETOOTH_SERVICE);
+            selectedAdapter = manager == null ? null : manager.getAdapter();
+        } catch (SecurityException ignored) {
+            // Runtime Nearby Devices permission may not have been granted yet.
+            // Scanner access is deliberately deferred until the user starts a scan.
+        } catch (RuntimeException ignored) {
+            // Keep the service alive; startScan() reports the actionable failure.
+        }
+        this.adapter = selectedAdapter;
+        this.scanner = null;
     }
 
     public boolean isAvailable() {
@@ -95,27 +104,38 @@ public final class BluetoothBridge {
                 error("Bluetooth is unavailable or switched off.");
                 return;
             }
+            // getBluetoothLeScanner() is permission-protected on modern Android.
+            // It must run here, after the UI has obtained BLUETOOTH_SCAN permission,
+            // not in the service constructor during app startup.
             scanner = adapter.getBluetoothLeScanner();
             if (scanner == null) {
-                error("Android did not provide a BLE scanner.");
+                error("Android did not provide a BLE scanner. Make sure Bluetooth is on.");
+                finishScan();
                 return;
             }
             stopScanInternal();
             scanCallback = new ScanCallback() {
                 @Override public void onScanResult(int callbackType, ScanResult result) {
-                    if (listener == null || result == null || result.getDevice() == null) return;
-                    BluetoothDevice device = result.getDevice();
-                    String name = null;
-                    if (result.getScanRecord() != null) name = result.getScanRecord().getDeviceName();
-                    if (name == null || name.isEmpty()) {
-                        try { name = device.getName(); } catch (SecurityException ignored) { }
+                    try {
+                        if (listener == null || result == null || result.getDevice() == null) return;
+                        BluetoothDevice device = result.getDevice();
+                        String name = null;
+                        if (result.getScanRecord() != null) name = result.getScanRecord().getDeviceName();
+                        if (name == null || name.isEmpty()) {
+                            try { name = device.getName(); } catch (SecurityException ignored) { }
+                        }
+                        if (name == null || name.isEmpty()) name = "Unnamed BLE device";
+                        listener.onScan(device.getAddress(), name, result.getRssi());
+                    } catch (SecurityException ex) {
+                        error("Nearby Devices permission was revoked during scanning: " + ex.getMessage());
+                        finishScan();
+                    } catch (RuntimeException ex) {
+                        error("Could not process a nearby Bluetooth result: " + ex.getMessage());
+                        finishScan();
                     }
-                    if (name == null || name.isEmpty()) name = "Unnamed BLE device";
-                    try { listener.onScan(device.getAddress(), name, result.getRssi()); }
-                    catch (Exception ignored) { }
                 }
                 @Override public void onScanFailed(int errorCode) {
-                    error("Android BLE scan failed (code " + errorCode + ").");
+                    error("Android BLE scan failed (code " + errorCode + "). Check Nearby Devices permission and Bluetooth state.");
                     finishScan();
                 }
             };
@@ -123,11 +143,12 @@ public final class BluetoothBridge {
             handler.removeCallbacks(finishRunnable);
             handler.postDelayed(finishRunnable, Math.max(3, seconds) * 1000L);
         } catch (SecurityException ex) {
-            error("Bluetooth permission is missing: " + ex.getMessage());
-        } catch (Exception ex) {
+            error("Nearby Devices permission is missing. Allow Nearby Devices for Ciao Tracker and try again: " + ex.getMessage());
+            finishScan();
+        } catch (RuntimeException ex) {
             error("Could not start Bluetooth scan: " + ex.getMessage());
+            finishScan();
         }
-    }
 
     private final Runnable finishRunnable = new Runnable() {
         @Override public void run() { finishScan(); }
