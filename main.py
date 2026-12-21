@@ -492,8 +492,14 @@ class CiaoTrackerApp(App):
 
         if self.is_android:
             self._scan_permission_pending = True
+
+            def permission_result(granted):
+                # Android permission callbacks are not guaranteed to originate
+                # from Kivy's UI thread. Always resume the scan on the Clock.
+                Clock.schedule_once(lambda _dt: begin(bool(granted)), 0)
+
             try:
-                ensure_android_permissions("bluetooth", begin)
+                ensure_android_permissions("bluetooth", permission_result)
             except Exception as exc:
                 self._scan_permission_pending = False
                 self._scan_active = False
