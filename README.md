@@ -1,6 +1,16 @@
-# Ciao iSearching Tracker — V1.8.3
+# Ciao iSearching Tracker — V1.8.4
 
 A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetooth Low Energy trackers. Windows is supported for development and protocol diagnostics; Android is the target for phone GPS, camera and persistent Bluetooth monitoring.
+
+## V1.8.4 GPS and update improvements
+
+- GPS fixes are validated for legal coordinates and finite numeric values; zero-metre accuracy is preserved correctly.
+- Weak fixes above 200 m accuracy are ignored. Live phone GPS coordinates expire after five minutes and are not reused for new tracker sightings.
+- Sighting history stores the source, GPS provider, fix timestamp, accuracy, altitude and speed when available.
+- Repeated Bluetooth detections are throttled: a new location is stored after meaningful movement, a timed refresh, or the first detection, rather than on every scan.
+- The map follows the newest phone GPS fix without rebuilding the whole map on every update. History distinguishes phone GPS, manual test coordinates and detections without a fresh fix.
+- GitHub update checks run automatically at startup and then about once per day. Failed network checks back off for four hours. Automatic checks can be disabled in Settings.
+- Update checks never silently download or install an APK. The user starts the download and approves Android's package installer.
 
 ## V1.8 automatic connection improvements
 
@@ -36,7 +46,7 @@ The app uses notification timing, not guessed payload bytes, to identify a doubl
 
 1. **Tags** — scan, add, rename, group, pause/resume, connect, disconnect, ring and bulk-manage trackers. Saved, unpaused trackers automatically reconnect when they return to range. Displays battery, RSSI and connection state.
 2. **Camera** — live preview, front/rear camera selection, manual picture capture and single-press wireless shutter.
-3. **Map** — phone GPS location, tracker sightings, last-seen markers and an uncertainty radius.
+3. **Map** — phone GPS location, tracker sightings, last-seen markers and GPS accuracy status.
 4. **History** — saved sightings, signal history and CSV export.
 5. **More** — tutorial, alert preferences, GPS controls and Bluetooth protocol diagnostics.
 
@@ -200,8 +210,7 @@ Buildozer/P4A SDK helpers.
 
 ## GitHub release updates
 
-Open Settings → App Updates → Check for Updates. The app checks the latest public
-GitHub Release and opens its APK asset for download when an update is available.
+Automatic checks run when the app starts and about once per day by default. Open Settings → App Updates to see the last result, switch automatic checks on/off, or use Check Now. When a newer public GitHub Release is available, the app offers its APK asset for download.
 Android will ask the user to confirm installation; Android does not allow this app
 to silently replace its installed APK. Successful main-branch cloud builds publish
 the versioned APK to GitHub Releases.
