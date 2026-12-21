@@ -1,4 +1,4 @@
-# Ciao iSearching Tracker — V1.8.2
+# Ciao iSearching Tracker — V1.8.3
 
 A portrait-first Kivy application for Ciao Tech / iSearching-compatible Bluetooth Low Energy trackers. Windows is supported for development and protocol diagnostics; Android is the target for phone GPS, camera and persistent Bluetooth monitoring.
 
@@ -101,7 +101,7 @@ a private GitHub repository, publish this project, start the workflow, and downl
 the APK. No WSL, Android SDK, or NDK needs to be installed on the Windows PC.
 
 The cloud build uses python-for-android `develop`, matching Python/host-Python 3.14.2,
-Android API 36, NDK 29, and `arm64-v8a` only to reduce disk use. Most newer Android
+Android API 36, NDK 28c, and `arm64-v8a` only to reduce disk use. Most newer Android
 phones support ARM64. Add `armeabi-v7a` only if the target phone is confirmed to be
 32-bit-only; that increases build storage and time.
 
@@ -196,3 +196,12 @@ The V1.8.2 cloud workflow uses python-for-android's currently recommended NDK
 release, r28c. It also creates both the `cmdline-tools/latest` path needed for
 P4A's `avdmanager` target detection and the legacy `tools/bin` links used by
 Buildozer/P4A SDK helpers.
+
+
+## GitHub release updates
+
+Open Settings → App Updates → Check for Updates. The app checks the latest public
+GitHub Release and opens its APK asset for download when an update is available.
+Android will ask the user to confirm installation; Android does not allow this app
+to silently replace its installed APK. Successful main-branch cloud builds publish
+the versioned APK to GitHub Releases.
