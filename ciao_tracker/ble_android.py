@@ -43,13 +43,26 @@ class AndroidBLEManager:
         self._poll_event = Clock.schedule_interval(self._poll_events, 0.20)
         self._detached = False
         self._attached = False
+        # Settings may be loaded during app construction, before the Android
+        # Nearby Devices permission dialog has completed. Cache them here so
+        # no service (and no Bluetooth API) is touched prematurely.
+        self._pending_find_phone_enabled = None
+        self._pending_battery_alerts = None
 
     def attach(self):
-        """Start the native BLE service after Android runtime permission grant."""
+        """Start the native BLE service only after runtime permission is granted."""
         if self._attached:
             return True
-        self._command(self.ACTION_ATTACH)
+        if not self._command(self.ACTION_ATTACH):
+            return False
         self._attached = True
+        if self._pending_find_phone_enabled is not None:
+            self._command(self.ACTION_SET_FIND_ENABLED,
+                          value=1 if self._pending_find_phone_enabled else 0)
+        if self._pending_battery_alerts is not None:
+            threshold, enabled = self._pending_battery_alerts
+            encoded = max(1, min(50, int(threshold))) + (1000 if enabled else 0)
+            self._command(self.ACTION_SET_BATTERY_ALERTS, value=encoded)
         return True
 
     def _send(self, kind: str, **data: Any) -> None:
@@ -61,8 +74,10 @@ class AndroidBLEManager:
     def _command(self, action: str, address: str = "", value: int = 0) -> None:
         try:
             self.service.command(self.activity, action, str(address or ""), int(value))
+            return True
         except Exception as exc:
             self._send("error", message=f"Android background Bluetooth service: {exc}")
+            return False
 
     def _poll_events(self, _dt):
         if self._detached:
@@ -146,11 +161,15 @@ class AndroidBLEManager:
         self._command(self.ACTION_STOP_ALARM)
 
     def set_find_phone_enabled(self, enabled: bool):
-        self._command(self.ACTION_SET_FIND_ENABLED, value=1 if enabled else 0)
+        self._pending_find_phone_enabled = bool(enabled)
+        if self._attached:
+            self._command(self.ACTION_SET_FIND_ENABLED, value=1 if enabled else 0)
 
     def set_battery_alerts(self, threshold: int, enabled: bool):
-        encoded = max(1, min(50, int(threshold))) + (1000 if enabled else 0)
-        self._command(self.ACTION_SET_BATTERY_ALERTS, value=encoded)
+        self._pending_battery_alerts = (max(1, min(50, int(threshold))), bool(enabled))
+        if self._attached:
+            encoded = self._pending_battery_alerts[0] + (1000 if enabled else 0)
+            self._command(self.ACTION_SET_BATTERY_ALERTS, value=encoded)
 
     def shutdown(self):
         """Detach the UI poller without disconnecting the persistent service."""
