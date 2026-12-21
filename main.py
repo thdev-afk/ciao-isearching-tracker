@@ -405,6 +405,8 @@ class CiaoTrackerApp(App):
                 + ". Those features may ask again when you open them."
             )
             self._set_status("Some app permissions were declined")
+            if self.current_tab == "Trackers":
+                Clock.schedule_once(lambda _dt: self.show_tab("Trackers"), 0)
         else:
             self._connection_notice = "App permissions checked. You can change them any time in Android Settings."
             self._set_status("App permissions ready")
