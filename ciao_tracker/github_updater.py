@@ -13,7 +13,7 @@ import urllib.request
 import webbrowser
 from urllib.parse import urlparse
 
-APP_VERSION = "1.9.0"
+APP_VERSION = "1.9.1"
 GITHUB_REPOSITORY = "thdev-afk/ciao-isearching-tracker"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 
@@ -138,9 +138,10 @@ def poll_apk_download(download_id: int) -> dict:
     PythonActivity = autoclass("org.kivy.android.PythonActivity")
     Context = autoclass("android.content.Context")
     DownloadManager = autoclass("android.app.DownloadManager")
+    Query = autoclass("android.app.DownloadManager$Query")
     activity = PythonActivity.mActivity
     manager = activity.getSystemService(Context.DOWNLOAD_SERVICE)
-    query = DownloadManager.Query()
+    query = Query()
     query.setFilterById(int(download_id))
     cursor = manager.query(query)
     try:
