@@ -39,7 +39,7 @@ from ciao_tracker.ble_manager import create_ble_manager
 from ciao_tracker.ble_desktop import TX_POWER_UUID
 from ciao_tracker.location import (LocationProvider, location_is_usable,
     location_age_seconds, should_record_sighting)
-from ciao_tracker.platform_permissions import ensure_android_permissions, request_android_permissions
+from ciao_tracker.platform_permissions import (ensure_android_permissions, request_android_permissions,\n    request_startup_permissions, read_startup_permission_status)
 from ciao_tracker.signal_lab import describe_capture, compare_capture_events, short_uuid
 from ciao_tracker.button_events import (
     SINGLE_PRESS_UUID, ButtonPressSequencer,
@@ -238,6 +238,15 @@ class CiaoTrackerApp(App):
         self._scan_active = False
         self._scan_permission_pending = False
         self._scan_ui_refresh_pending = False
+        self._startup_permissions_complete = not self.is_android
+        self._startup_permissions_pending = False
+        self._startup_permission_state = {
+            "bluetooth_ready": not self.is_android,
+            "location_ready": not self.is_android,
+            "camera_ready": not self.is_android,
+            "notifications_ready": not self.is_android,
+            "denied": [],
+        }
         self._button_sequencer = ButtonPressSequencer(window_ms=450)
         self._button_sequence_event = None
         self._camera_permission_pending = False
@@ -322,21 +331,92 @@ class CiaoTrackerApp(App):
         self.show_tab("Trackers")
         Clock.schedule_interval(self._refresh_header, 2.0)
         self._button_sequence_event = Clock.schedule_interval(self._flush_button_sequences, 0.05)
-        if self.db.setting("tutorial_completed", "no") != "yes":
-            Clock.schedule_once(lambda _dt: self.show_tutorial(first_run=True), 0.75)
-        # Auto-connect only to devices the user has already saved. On Android,
-        # the native foreground service then owns the connection and retries
-        # whenever a known tracker comes back into range.
-        Clock.schedule_once(self._start_saved_auto_connect, 1.5)
+        # Ask for every feature runtime permission together on the first
+        # Android launch. The callback starts automatic connections/GPS only
+        # after Android has finished displaying its system permission sheets.
+        if self.is_android:
+            Clock.schedule_once(self._request_startup_permissions, 0.8)
+        else:
+            self._finish_startup_permissions(self._startup_permission_state)
         # Public-release checks are network-only and run on a worker thread.
         # The default is once per day; a Settings switch can disable them.
         Clock.schedule_once(self._startup_auto_update_check, 4.0)
         self._auto_update_interval_event = Clock.schedule_interval(
             self._periodic_auto_update_check, 3600.0
         )
-        if self.db.setting("gps_auto_start", "off").lower() == "on":
-            Clock.schedule_once(self._auto_start_saved_gps, 2.5)
         return root
+
+    def _request_startup_permissions(self, _dt=0):
+        """Ask Android for all permissions needed by app features on first launch."""
+        if not self.is_android or self._startup_permissions_pending:
+            return
+        if self.db.setting("startup_permissions_requested", "no").lower() == "yes":
+            # Do not repeat a full set of declined prompts on every app launch.
+            # A feature can still request its own missing permission when opened.
+            try:
+                state = read_startup_permission_status()
+            except Exception as exc:
+                state = dict(self._startup_permission_state)
+                self._connection_notice = f"Could not read Android permission status: {exc}"
+            self._finish_startup_permissions(state)
+            return
+
+        self._startup_permissions_pending = True
+        self._set_status("Requesting app permissions…")
+
+        def completed(state):
+            # Always return to the Kivy UI thread before changing application state.
+            Clock.schedule_once(
+                lambda _clock_dt: self._finish_startup_permissions(state), 0
+            )
+
+        try:
+            request_startup_permissions(completed)
+        except Exception as exc:
+            self._startup_permissions_pending = False
+            self._set_status("Could not request startup permissions")
+            self._connection_notice = f"Android permission request failed: {exc}"
+            self._finish_startup_permissions(read_startup_permission_status())
+
+    def _finish_startup_permissions(self, state):
+        self._startup_permissions_pending = False
+        self._startup_permissions_complete = True
+        self._startup_permission_state = dict(state or {})
+        if self.is_android:
+            self.db.set_setting("startup_permissions_requested", "yes")
+            self._camera_permission_ready = bool(
+                self._startup_permission_state.get("camera_ready", False)
+            )
+
+        denied_features = []
+        if not self._startup_permission_state.get("bluetooth_ready", not self.is_android):
+            denied_features.append("Nearby Devices / Bluetooth")
+        if not self._startup_permission_state.get("location_ready", not self.is_android):
+            denied_features.append("Location")
+        if not self._startup_permission_state.get("camera_ready", not self.is_android):
+            denied_features.append("Camera")
+        if not self._startup_permission_state.get("notifications_ready", not self.is_android):
+            denied_features.append("Notifications")
+
+        if denied_features:
+            self._connection_notice = (
+                "Some permissions were not granted: " + ", ".join(denied_features)
+                + ". Those features may ask again when you open them."
+            )
+            self._set_status("Some app permissions were declined")
+        else:
+            self._connection_notice = "App permissions checked. You can change them any time in Android Settings."
+            self._set_status("App permissions ready")
+
+        # Only start services after the one-time permission sequence has ended.
+        Clock.schedule_once(self._start_saved_auto_connect, 0.25)
+        if self.db.setting("gps_auto_start", "off").lower() == "on":
+            if self._startup_permission_state.get("location_ready", not self.is_android):
+                Clock.schedule_once(self._auto_start_saved_gps, 0.5)
+            else:
+                self.gps_status = "Location permission was declined. Tap START GPS to review access."
+        if self.db.setting("tutorial_completed", "no") != "yes":
+            Clock.schedule_once(lambda _dt: self.show_tutorial(first_run=True), 0.8)
 
     def _sync_header(self, *_):
         self._header_shape.pos = self.header.pos
@@ -559,19 +639,20 @@ class CiaoTrackerApp(App):
             self._set_status(f"Auto-connect monitoring {len(targets)} saved tracker(s)")
             return
 
-        def start(granted=True):
-            if not granted:
-                self._connection_notice = (
-                    "Allow Nearby devices access to automatically reconnect saved trackers."
-                )
-                self._set_status("Auto-connect permission not granted")
-                if self.current_tab == "Trackers":
-                    self.show_tab("Trackers")
-                return
-            for address in self._eligible_auto_connect_addresses():
-                self._maybe_auto_connect(address, reason="app start")
-
-        ensure_android_permissions("bluetooth", start)
+        if not self._startup_permissions_complete:
+            Clock.schedule_once(self._start_saved_auto_connect, 0.5)
+            return
+        if not self._startup_permission_state.get("bluetooth_ready", False):
+            self._connection_notice = (
+                "Allow Nearby Devices / Bluetooth access to automatically reconnect saved trackers. "
+                "You can grant it in Android Settings or by starting a scan."
+            )
+            self._set_status("Auto-connect is waiting for Bluetooth permission")
+            if self.current_tab == "Trackers":
+                self.show_tab("Trackers")
+            return
+        for address in self._eligible_auto_connect_addresses():
+            self._maybe_auto_connect(address, reason="app start")
 
     def _build_trackers(self):
         """Full-width phone connection hub with inline scan and connection states."""
