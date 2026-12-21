@@ -42,7 +42,15 @@ class AndroidBLEManager:
         self.service = autoclass("com.ciaotracker.ble.TrackerForegroundService")
         self._poll_event = Clock.schedule_interval(self._poll_events, 0.20)
         self._detached = False
+        self._attached = False
+
+    def attach(self):
+        """Start the native BLE service after Android runtime permission grant."""
+        if self._attached:
+            return True
         self._command(self.ACTION_ATTACH)
+        self._attached = True
+        return True
 
     def _send(self, kind: str, **data: Any) -> None:
         try:
@@ -103,6 +111,8 @@ class AndroidBLEManager:
 
     def start_scan(self, seconds: int = 10):
         try:
+            if not self._attached:
+                raise RuntimeError("Bluetooth service is not attached; grant Nearby Devices permission first.")
             duration = max(3, min(30, int(seconds)))
             self._send("scan_started", seconds=duration)
             self._command(self.ACTION_SCAN, value=duration)
@@ -117,6 +127,9 @@ class AndroidBLEManager:
         self._send("scan_stop_requested")
 
     def connect(self, address: str):
+        if not self._attached:
+            self._send("error", message="Nearby Devices permission is required before connecting.")
+            return
         self._command(self.ACTION_CONNECT, address)
 
     def disconnect(self, address: str):
