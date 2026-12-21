@@ -224,8 +224,10 @@ jobs:
           echo "Disk before build:"
           df -h /
 
-      - name: Run project tests
-        run: python -m unittest discover -s tests -v
+      - name: Compile Python sources and run project tests
+        run: |
+          python -m compileall -q main.py ciao_tracker tests
+          python -m unittest discover -s tests -v
 
       - name: Restore stable APK signing key
         shell: bash
