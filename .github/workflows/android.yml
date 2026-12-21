@@ -144,7 +144,7 @@ jobs:
           buildozer --version
           python --version
 
-      - name: Prepare python-for-android ThorVG PNG loader workaround
+      - name: Prepare python-for-android ThorVG and foreground-service manifest
         shell: bash
         run: |
           set -euxo pipefail
@@ -174,6 +174,36 @@ jobs:
           print("ThorVG configured to use bundled static image loaders.")
           PY
 
+          # Buildozer's extra_manifest_application_arguments is an attribute-only
+          # insertion point. Put the service element into P4A's dedicated
+          # application-XML placeholder instead, inside <application>.
+          MANIFEST_TEMPLATE="$P4A_DIR/pythonforandroid/bootstraps/_sdl_common/build/templates/AndroidManifest.tmpl.xml"
+          test -f "$MANIFEST_TEMPLATE"
+          test -f android_manifest_application.xml
+          python - "$MANIFEST_TEMPLATE" "$PWD/android_manifest_application.xml" <<'PY'
+          import pathlib
+          import sys
+
+          template_path = pathlib.Path(sys.argv[1])
+          fragment_path = pathlib.Path(sys.argv[2])
+          source = template_path.read_text()
+          fragment = fragment_path.read_text().strip()
+          placeholder = "{{ args.extra_manifest_application_xml }}"
+
+          if "<service" not in fragment or "TrackerForegroundService" not in fragment:
+              raise SystemExit("Foreground-service manifest fragment is missing or invalid.")
+          if fragment not in source:
+              if placeholder not in source:
+                  raise SystemExit("P4A application-manifest insertion point was not found.")
+              indented = fragment.replace("\\n", "\\n        ")
+              source = source.replace(placeholder, placeholder + "\\n        " + indented, 1)
+              template_path.write_text(source)
+
+          if "TrackerForegroundService" not in template_path.read_text():
+              raise SystemExit("Foreground service was not inserted into the P4A manifest template.")
+          print("TrackerForegroundService will be declared inside the Android application manifest.")
+          PY
+
       - name: Validate Android build configuration
         shell: bash
         run: |
@@ -184,6 +214,11 @@ jobs:
           grep -q '^android.ndk = 28c$' buildozer.spec
           grep -q '^android.archs = arm64-v8a$' buildozer.spec
           grep -q '^requirements = python3==3.14.2,hostpython3==3.14.2,' buildozer.spec
+          if grep -q '^android.extra_manifest_application_arguments' buildozer.spec; then
+            echo "Do not put XML elements in android.extra_manifest_application_arguments; it accepts attributes only." >&2
+            exit 1
+          fi
+          grep -q 'TrackerForegroundService' .buildozer/android/platform/python-for-android/pythonforandroid/bootstraps/_sdl_common/build/templates/AndroidManifest.tmpl.xml
           echo "Build configuration:"
           grep -E '^(p4a.branch|requirements|android.api|android.minapi|android.ndk|android.archs) =' buildozer.spec
           echo "Disk before build:"
