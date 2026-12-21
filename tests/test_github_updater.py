@@ -1,6 +1,6 @@
 import unittest
 
-from ciao_tracker.github_updater import APP_VERSION, is_newer_version, _is_github_url
+from ciao_tracker.github_updater import APP_VERSION, is_newer_version, _is_github_url, _create_ssl_context
 
 
 class GithubUpdaterTests(unittest.TestCase):
@@ -17,7 +17,12 @@ class GithubUpdaterTests(unittest.TestCase):
         self.assertTrue(is_newer_version('1.10.0', '1.9.9'))
 
     def test_app_version_is_set(self):
-        self.assertEqual(APP_VERSION, '1.8.6')
+        self.assertEqual(APP_VERSION, '1.8.7')
+
+    def test_ssl_context_keeps_certificate_and_hostname_checks_enabled(self):
+        context = _create_ssl_context()
+        self.assertEqual(context.verify_mode, 2)
+        self.assertTrue(context.check_hostname)
 
     def test_github_asset_urls_must_use_exact_https_host(self):
         self.assertTrue(_is_github_url("https://github.com/example/repo/releases/download/v1/app.apk"))
