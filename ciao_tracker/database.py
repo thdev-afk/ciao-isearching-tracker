@@ -65,6 +65,11 @@ class TrackerDatabase:
                     longitude REAL,
                     accuracy_m REAL,
                     rssi INTEGER,
+                    source TEXT NOT NULL DEFAULT 'unknown',
+                    provider TEXT,
+                    fix_timestamp TEXT,
+                    altitude_m REAL,
+                    speed_mps REAL,
                     FOREIGN KEY(address) REFERENCES trackers(address) ON DELETE CASCADE
                 );
                 CREATE INDEX IF NOT EXISTS idx_sightings_address_time
@@ -131,6 +136,18 @@ class TrackerDatabase:
             notification_columns = {row[1] for row in con.execute("PRAGMA table_info(notifications)")}
             if "service_uuid" not in notification_columns:
                 con.execute("ALTER TABLE notifications ADD COLUMN service_uuid TEXT")
+
+            # GPS history metadata was added after the first public V1 schema.
+            sighting_columns = {row[1] for row in con.execute("PRAGMA table_info(sightings)")}
+            for column, declaration in (
+                ("source", "TEXT NOT NULL DEFAULT 'unknown'"),
+                ("provider", "TEXT"),
+                ("fix_timestamp", "TEXT"),
+                ("altitude_m", "REAL"),
+                ("speed_mps", "REAL"),
+            ):
+                if column not in sighting_columns:
+                    con.execute(f"ALTER TABLE sightings ADD COLUMN {column} {declaration}")
             con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('low_battery_threshold', '20')")
             con.execute("INSERT OR IGNORE INTO settings(key, value) VALUES('low_battery_alerts', 'on')")
 
@@ -237,13 +254,19 @@ class TrackerDatabase:
 
     def record_sighting(self, address: str, latitude: float | None,
                         longitude: float | None, accuracy_m: float | None,
-                        rssi: int | None) -> None:
+                        rssi: int | None, *, source: str = "unknown",
+                        provider: str | None = None, fix_timestamp: str | None = None,
+                        altitude_m: float | None = None, speed_mps: float | None = None) -> None:
         now = utc_now()
+        normalized_source = str(source or "unknown").strip().lower()
         with self._connect() as con:
             con.execute(
-                """INSERT INTO sightings(address, seen_at, latitude, longitude, accuracy_m, rssi)
-                   VALUES(?, ?, ?, ?, ?, ?)""",
-                (address, now, latitude, longitude, accuracy_m, rssi),
+                """INSERT INTO sightings(
+                       address, seen_at, latitude, longitude, accuracy_m, rssi,
+                       source, provider, fix_timestamp, altitude_m, speed_mps
+                   ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (address, now, latitude, longitude, accuracy_m, rssi, normalized_source,
+                 provider, fix_timestamp, altitude_m, speed_mps),
             )
             con.execute(
                 """UPDATE trackers SET last_seen_at=?, rssi=?,
@@ -251,6 +274,15 @@ class TrackerDatabase:
                    WHERE address=?""",
                 (now, rssi, latitude, longitude, address),
             )
+
+    def latest_sighting(self, address: str) -> dict[str, Any] | None:
+        """Return the most recent sighting for one saved tracker."""
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT * FROM sightings WHERE address=? ORDER BY id DESC LIMIT 1",
+                (address,),
+            ).fetchone()
+            return dict(row) if row else None
 
     def record_notification(self, address: str, characteristic: str, payload: bytes,
                             service_uuid: str | None = None) -> None:
@@ -392,7 +424,11 @@ class TrackerDatabase:
         destination = Path(destination)
         destination.parent.mkdir(parents=True, exist_ok=True)
         rows = self.sightings(address=address, limit=1000000)
-        fieldnames = ["seen_at", "tracker_name", "address", "latitude", "longitude", "accuracy_m", "rssi"]
+        fieldnames = [
+            "seen_at", "tracker_name", "address", "latitude", "longitude",
+            "accuracy_m", "rssi", "source", "provider", "fix_timestamp",
+            "altitude_m", "speed_mps",
+        ]
         with destination.open("w", newline="", encoding="utf-8-sig") as handle:
             writer = csv.DictWriter(handle, fieldnames=fieldnames)
             writer.writeheader()
