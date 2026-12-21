@@ -101,7 +101,8 @@ public final class BluetoothBridge {
         this.listener = eventListener;
         try {
             if (adapter == null || !adapter.isEnabled()) {
-                error("Bluetooth is unavailable or switched off.");
+                error("Bluetooth is unavailable or switched off. Turn Bluetooth on and try Nearby Scan again.");
+                finishScan();
                 return;
             }
             // getBluetoothLeScanner() is permission-protected on modern Android.
@@ -149,6 +150,7 @@ public final class BluetoothBridge {
             error("Could not start Bluetooth scan: " + ex.getMessage());
             finishScan();
         }
+    }
 
     private final Runnable finishRunnable = new Runnable() {
         @Override public void run() { finishScan(); }
