@@ -53,7 +53,51 @@ class PhoneBuildRegressionTests(unittest.TestCase):
     def test_android_permissions_accept_package_manager_grant_integer(self):
         source = (ROOT / "ciao_tracker/platform_permissions.py").read_text(encoding="utf-8")
         self.assertIn("return int(result) == 0", source)
-        self.assertIn("required = [permission for permission in missing if permission not in optional]", source)
+        self.assertIn("def _granted_value(result)", source)
+        self.assertIn("_granted_value(grant)", source)
+
+    def test_first_startup_requests_all_feature_permissions_together(self):
+        from ciao_tracker.platform_permissions import request_startup_permissions
+
+        android_module = types.ModuleType("android")
+        permissions_module = types.ModuleType("android.permissions")
+        requested_payload = {}
+
+        def request_permissions(names, callback):
+            requested_payload["names"] = list(names)
+            callback(list(names), [0 if name != "android.permission.POST_NOTIFICATIONS" else -1
+                                   for name in names])
+
+        permissions_module.request_permissions = request_permissions
+        permissions_module.check_permission = lambda _name: False
+        android_module.permissions = permissions_module
+        jnius_module = types.ModuleType("jnius")
+        jnius_module.autoclass = lambda _name: types.SimpleNamespace(SDK_INT=35)
+        callback_values = []
+
+        with patch.dict(sys.modules, {
+            "android": android_module,
+            "android.permissions": permissions_module,
+            "jnius": jnius_module,
+        }):
+            request_startup_permissions(callback_values.append)
+
+        requested = requested_payload["names"]
+        for permission in (
+            "android.permission.BLUETOOTH_SCAN",
+            "android.permission.BLUETOOTH_CONNECT",
+            "android.permission.ACCESS_FINE_LOCATION",
+            "android.permission.ACCESS_COARSE_LOCATION",
+            "android.permission.CAMERA",
+            "android.permission.POST_NOTIFICATIONS",
+        ):
+            self.assertIn(permission, requested)
+        self.assertEqual(len(callback_values), 1)
+        summary = callback_values[0]
+        self.assertTrue(summary["bluetooth_ready"])
+        self.assertTrue(summary["location_ready"])
+        self.assertTrue(summary["camera_ready"])
+        self.assertFalse(summary["notifications_ready"])
 
     def test_android_permission_callback_accepts_zero_and_optional_notification_denial(self):
         from ciao_tracker.platform_permissions import ensure_android_permissions
