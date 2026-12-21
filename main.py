@@ -1198,9 +1198,17 @@ class CiaoTrackerApp(App):
         self.update_check_button = RoundedButton(
             "CHECK NOW", self._check_github_updates,
             tone="primary", height=dp(41), font_size=sp(9))
+        latest_version = getattr(self, "_latest_release_version", None)
+        latest_url = getattr(self, "_latest_release_url", None)
+        download_label = (
+            "DOWNLOAD UPDATE"
+            if latest_version and is_newer_version(latest_version, APP_VERSION)
+            else "OPEN RELEASE PAGE"
+        )
         self.update_download_button = RoundedButton(
-            "DOWNLOAD UPDATE", self._open_github_update,
-            tone="success", height=dp(41), font_size=sp(9), disabled=True)
+            download_label, self._open_github_update,
+            tone="success", height=dp(41), font_size=sp(9),
+            disabled=not bool(latest_url))
         update_buttons.add_widget(self.update_check_button)
         update_buttons.add_widget(self.update_download_button)
         updater.add_widget(update_buttons)
