@@ -96,7 +96,7 @@ def start_apk_download(url: str, filename: str) -> int:
     request.setDescription("Downloading the latest Ciao Tracker APK")
     request.setMimeType("application/vnd.android.package-archive")
     request.setNotificationVisibility(Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-    request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+    request.setDestinationInExternalFilesDir(activity, Environment.DIRECTORY_DOWNLOADS, filename)
     return int(manager.enqueue(request))
 
 
