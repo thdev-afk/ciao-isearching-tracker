@@ -119,6 +119,21 @@ class AutoConnectPolicyTests(unittest.TestCase):
         self.assertIn("reconnectDesiredAddresses()", task_removed)
         self.assertIn("STOP MONITORING", service)
 
+    def test_update_installer_verifies_package_version_and_signer_before_install(self):
+        from pathlib import Path
+        root = Path(__file__).parents[1]
+        service = (root / "android_src/com/ciaotracker/ble/TrackerForegroundService.java").read_text(encoding="utf-8")
+        updater = (root / "ciao_tracker/github_updater.py").read_text(encoding="utf-8")
+        app = (root / "main.py").read_text(encoding="utf-8")
+        self.assertIn("validateUpdateApk", service)
+        self.assertIn("getPackageArchiveInfo", service)
+        self.assertIn("signingCertificateSet", service)
+        self.assertIn("validate_apk_update", updater)
+        self.assertIn("ACTION_INSTALL_PACKAGE", updater)
+        self.assertIn("canRequestPackageInstalls", updater)
+        self.assertIn("pending_update_install_uri", app)
+        self.assertIn("_attempt_pending_update_install", app)
+
     def test_android_background_service_has_custom_options_and_boot_restore(self):
         from pathlib import Path
         root = Path(__file__).parents[1]

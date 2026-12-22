@@ -1,4 +1,4 @@
-name: Build Ciao Tracker V1.12.0 Android APK
+name: Build Ciao Tracker V1.12.1 Android APK
 
 on:
   push:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-android:
-    name: Build V1.12.0 debug APK (ARM64)
+    name: Build V1.12.1 debug APK (ARM64)
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     env:
@@ -290,6 +290,40 @@ jobs:
           unset ANDROID_NDK_HOME ANDROID_NDK_ROOT || true
           buildozer -v android debug 2>&1 | tee build.log
 
+          APK="bin/ciaotracker-1.12.1-arm64-v8a-debug.apk"
+          APKSIGNER="$ANDROID_SDK_ROOT/build-tools/36.0.0/apksigner"
+          AAPT="$ANDROID_SDK_ROOT/build-tools/36.0.0/aapt"
+          test -s "$APK"
+          test -x "$APKSIGNER"
+          test -x "$AAPT"
+
+          # Check the actual APK signer, not just that the configured keystore exists.
+          EXPECTED_CERT="$(keytool -list -v -keystore "$HOME/.android/debug.keystore" \
+            -storepass android -alias androiddebugkey | awk '/SHA256:/{print $2; exit}' | tr -d ':')"
+          ACTUAL_CERT="$("$APKSIGNER" verify --print-certs "$APK" | \
+            awk '/Signer #1 certificate SHA-256 digest:/{print toupper($NF); exit}')"
+          EXPECTED_CERT="$(printf '%s' "$EXPECTED_CERT" | tr '[:lower:]' '[:upper:]')"
+          test -n "$EXPECTED_CERT"
+          test -n "$ACTUAL_CERT"
+          if [[ "$ACTUAL_CERT" != "$EXPECTED_CERT" ]]; then
+            echo "APK signer does not match the stable release keystore." >&2
+            echo "Expected: $EXPECTED_CERT" >&2
+            echo "Actual:   $ACTUAL_CERT" >&2
+            exit 1
+          fi
+
+          BADGING="$("$AAPT" dump badging "$APK" | sed -n '1p')"
+          echo "APK package metadata: $BADGING"
+          grep -q "name='org.ciaotracker.ciaotracker'" <<< "$BADGING"
+          grep -q "versionName='1.12.1'" <<< "$BADGING"
+          VERSION_CODE="$(sed -n "s/.*versionCode='\\([0-9]*\\)'.*/\\1/p" <<< "$BADGING")"
+          test -n "$VERSION_CODE"
+          if (( VERSION_CODE <= 102611200 )); then
+            echo "APK versionCode $VERSION_CODE is not newer than the v1.12.0 release." >&2
+            exit 1
+          fi
+          echo "Verified increasing Android versionCode: $VERSION_CODE"
+
       - name: Collect build diagnostics
         if: always()
         shell: bash
@@ -309,8 +343,8 @@ jobs:
         if: success() && github.ref == 'refs/heads/main' && env.HAS_STABLE_SIGNING_KEY == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.12.0
-          name: Ciao Tracker v1.12.0
+          tag_name: v1.12.1
+          name: Ciao Tracker v1.12.1
           body: |
             Android debug APK for Ciao Tracker.
             Install manually and approve Android's package installer prompt.
@@ -322,7 +356,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ciao-tracker-v1.12.0-android-${{ github.run_number }}
+          name: ciao-tracker-v1.12.1-android-${{ github.run_number }}
           path: |
             bin/*.apk
             build.log

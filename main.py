@@ -10,7 +10,8 @@ import threading
 import logging
 
 from ciao_tracker.github_updater import (APP_VERSION, check_latest_release, is_newer_version,
-    open_release_url, start_apk_download, poll_apk_download, launch_apk_installer)
+    open_release_url, start_apk_download, poll_apk_download, launch_apk_installer,
+    validate_apk_update, can_request_package_installs, open_install_permission_settings)
 from ciao_tracker.feature_suggestions import build_feature_suggestion_url
 
 from kivy.app import App
@@ -245,6 +246,8 @@ class CiaoTrackerApp(App):
         self.data_dir = Path(self.user_data_dir)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.db = TrackerDatabase(self.data_dir / "ciao_tracker.db")
+        self._pending_update_installer_uri = self.db.setting("pending_update_install_uri", "") or None
+        self._install_permission_popup = None
         # A saved connection flag cannot prove that a radio link survived app exit.
         # Clear stale flags at launch; live GATT callbacks set them again.
         self.db.reset_connection_state()
@@ -1675,23 +1678,110 @@ class CiaoTrackerApp(App):
             state = poll_apk_download(download_id)
             if state["status"] == "pending":
                 return True
-            if state["status"] == "complete":
-                self._active_update_download_id = None
-                self._update_download_event = None
-                self._set_update_status("Download complete. Android will ask you to confirm installation.")
-                launch_apk_installer(state["uri"])
-                return False
             self._active_update_download_id = None
             self._update_download_event = None
+            if state["status"] == "complete":
+                self._pending_update_installer_uri = state["uri"]
+                self.db.set_setting("pending_update_install_uri", str(state["uri"]))
+                self._set_update_status("Download complete. Checking package identity, version and signature…")
+                self._attempt_pending_update_install(open_settings=True)
+                return False
             self._set_update_status("APK download did not complete.")
-            self._popup("Update download failed", f"Download status: {state.get('status')} (reason {state.get('reason', 'unknown')}).")
+            self._popup("Update download failed",
+                        f"Download status: {state.get('status')} (reason {state.get('reason', 'unknown')}).")
             return False
         except Exception as exc:
             self._active_update_download_id = None
             self._update_download_event = None
-            self._set_update_status("Could not open the Android installer.")
+            self._set_update_status("Could not prepare the Android installer.")
             self._popup("Update installer error", str(exc))
             return False
+
+    def _clear_pending_update_installer(self):
+        self._pending_update_installer_uri = None
+        try:
+            self.db.set_setting("pending_update_install_uri", "")
+        except Exception:
+            pass
+
+    def _attempt_pending_update_install(self, open_settings=False):
+        uri = getattr(self, "_pending_update_installer_uri", None)
+        if not uri:
+            return False
+        try:
+            diagnosis = validate_apk_update(uri)
+            if diagnosis != "OK":
+                self._clear_pending_update_installer()
+                self._set_update_status("Android rejected the update before installation: " + diagnosis)
+                self._popup("Update cannot be installed", diagnosis)
+                return False
+
+            if not can_request_package_installs():
+                self._set_update_status(
+                    "Android needs permission to install apps from Ciao Tracker. "
+                    "Enable 'Allow from this source', then return here."
+                )
+                if open_settings:
+                    open_install_permission_settings()
+                    self._set_status("Waiting for Android's install permission setting")
+                else:
+                    self._show_install_permission_popup()
+                return False
+
+            launch_apk_installer(uri)
+            self._clear_pending_update_installer()
+            self._set_update_status(
+                "Android's installer is open. Approve the update there; your saved tracker data stays in the existing app."
+            )
+            return True
+        except PermissionError as exc:
+            self._set_update_status(str(exc))
+            if open_settings:
+                try:
+                    open_install_permission_settings()
+                except Exception as settings_error:
+                    self._popup("Install permission required", f"{exc}\n\n{settings_error}")
+            else:
+                self._show_install_permission_popup()
+            return False
+        except Exception as exc:
+            self._set_update_status("Could not open Android's update installer: " + str(exc)[:180])
+            self._popup("Update installer error", str(exc))
+            return False
+
+    def _show_install_permission_popup(self):
+        if self._install_permission_popup is not None:
+            try:
+                if self._install_permission_popup.parent is not None:
+                    return
+            except Exception:
+                pass
+        body = BoxLayout(orientation="vertical", padding=dp(14), spacing=dp(10))
+        body.add_widget(ui_label(
+            "ANDROID HAS BLOCKED APP INSTALLS FROM CIAO TRACKER",
+            size=sp(12), bold=True, height=dp(45), color=ORANGE))
+        body.add_widget(ui_label(
+            "Open Android's app-specific settings and turn on 'Allow from this source'. "
+            "Return to Ciao Tracker afterward; it will verify the APK and continue the installation.",
+            size=sp(10), color=TEXT, height=dp(95)))
+        actions = GridLayout(cols=2, size_hint_y=None, height=dp(43), spacing=dp(8))
+        popup = Popup(title="Allow Ciao Tracker updates", content=body,
+                      size_hint=(0.92, None), height=dp(255), auto_dismiss=True)
+        self._install_permission_popup = popup
+
+        def open_settings(*_):
+            try:
+                open_install_permission_settings()
+                popup.dismiss()
+            except Exception as exc:
+                self._popup("Could not open Android settings", str(exc))
+
+        actions.add_widget(RoundedButton("CANCEL", lambda *_: popup.dismiss(),
+                                         tone="quiet", height=dp(42), font_size=sp(9)))
+        actions.add_widget(RoundedButton("OPEN SETTINGS", open_settings,
+                                         tone="primary", height=dp(42), font_size=sp(9)))
+        body.add_widget(actions)
+        popup.open()
 
     def _refresh_signal_target_options(self):
         """Refresh the selector from current live connection state."""
@@ -2650,6 +2740,11 @@ class CiaoTrackerApp(App):
             if self.is_android:
                 self.ble.resume()
                 self._consume_update_install_request()
+                if self._pending_update_installer_uri:
+                    Clock.schedule_once(
+                        lambda _dt: self._attempt_pending_update_install(open_settings=False),
+                        0.55,
+                    )
         except Exception:
             logging.exception("Could not resume Android update request")
         try:

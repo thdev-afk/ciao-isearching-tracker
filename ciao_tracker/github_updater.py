@@ -13,7 +13,7 @@ import urllib.request
 import webbrowser
 from urllib.parse import urlparse
 
-APP_VERSION = "1.12.0"
+APP_VERSION = "1.12.1"
 GITHUB_REPOSITORY = "thdev-afk/ciao-isearching-tracker"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{GITHUB_REPOSITORY}/releases/latest"
 
@@ -160,14 +160,60 @@ def poll_apk_download(download_id: int) -> dict:
         cursor.close()
 
 
-def launch_apk_installer(uri) -> None:
-    """Open Android's package installer; the user must approve the update."""
+def validate_apk_update(uri) -> str:
+    """Check package ID, signing certificate and version before calling Android's installer."""
+    from jnius import autoclass
+    PythonActivity = autoclass("org.kivy.android.PythonActivity")
+    Service = autoclass("com.ciaotracker.ble.TrackerForegroundService")
+    Uri = autoclass("android.net.Uri")
+    activity = PythonActivity.mActivity
+    # DownloadManager's Uri must be reparsed if it was saved as a string while
+    # Android's settings screen was open and the app process was recreated.
+    android_uri = Uri.parse(str(uri))
+    return str(Service.validateUpdateApk(activity, android_uri))
+
+
+def can_request_package_installs() -> bool:
+    """Check Android's per-source permission before showing the package installer."""
+    from jnius import autoclass
+    PythonActivity = autoclass("org.kivy.android.PythonActivity")
+    Build = autoclass("android.os.Build")
+    activity = PythonActivity.mActivity
+    if int(Build.VERSION.SDK_INT) < 26:
+        return True
+    return bool(activity.getPackageManager().canRequestPackageInstalls())
+
+
+def open_install_permission_settings() -> None:
+    """Open Android's app-specific 'Install unknown apps' settings screen."""
     from jnius import autoclass
     PythonActivity = autoclass("org.kivy.android.PythonActivity")
     Intent = autoclass("android.content.Intent")
+    Settings = autoclass("android.provider.Settings")
+    Uri = autoclass("android.net.Uri")
     activity = PythonActivity.mActivity
-    intent = Intent(Intent.ACTION_VIEW)
-    intent.setDataAndType(uri, "application/vnd.android.package-archive")
+    intent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+    intent.setData(Uri.parse("package:" + str(activity.getPackageName())))
     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    activity.startActivity(intent)
+
+
+def launch_apk_installer(uri) -> None:
+    """Launch Android's package installer with the downloaded content URI."""
+    if not can_request_package_installs():
+        raise PermissionError(
+            "Android has not allowed Ciao Tracker to install apps from this source. "
+            "Enable 'Allow from this source' in Android settings and try again."
+        )
+    from jnius import autoclass
+    PythonActivity = autoclass("org.kivy.android.PythonActivity")
+    Intent = autoclass("android.content.Intent")
+    ClipData = autoclass("android.content.ClipData")
+    Uri = autoclass("android.net.Uri")
+    activity = PythonActivity.mActivity
+    android_uri = Uri.parse(str(uri))
+    intent = Intent(Intent.ACTION_INSTALL_PACKAGE)
+    intent.setData(android_uri)
+    intent.setClipData(ClipData.newRawUri("Ciao Tracker update", android_uri))
+    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION)
     activity.startActivity(intent)

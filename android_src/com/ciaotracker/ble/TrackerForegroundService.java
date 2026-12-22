@@ -21,10 +21,18 @@ import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.content.pm.ServiceInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.util.Base64;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -173,6 +181,88 @@ public final class TrackerForegroundService extends Service {
             put(e, "message", "Could not save background service settings: " + ex.getMessage());
             enqueueEvent(e);
         }
+    }
+
+    /**
+     * Inspect a downloaded APK before opening Android's installer.
+     * This distinguishes invalid downloads, wrong package IDs, old version
+     * codes and signing-certificate mismatches without uninstalling the app.
+     */
+    public static String validateUpdateApk(Context context, Uri apkUri) {
+        File temp = new File(context.getCacheDir(), "ciao-update-validation.apk");
+        try {
+            if (apkUri == null || !"content".equalsIgnoreCase(apkUri.getScheme())) {
+                return "The downloaded APK did not have a readable Android content URI.";
+            }
+            try (InputStream input = context.getContentResolver().openInputStream(apkUri);
+                 FileOutputStream output = new FileOutputStream(temp, false)) {
+                if (input == null) return "Android could not open the downloaded APK.";
+                byte[] buffer = new byte[16384];
+                int count;
+                while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+                output.getFD().sync();
+            }
+
+            PackageManager manager = context.getPackageManager();
+            int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                    ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+            PackageInfo candidate = manager.getPackageArchiveInfo(temp.getAbsolutePath(), flags);
+            if (candidate == null || candidate.packageName == null) {
+                return "The downloaded file is not a valid Android APK. Download it again.";
+            }
+            String expectedPackage = context.getPackageName();
+            if (!expectedPackage.equals(candidate.packageName)) {
+                return "This APK belongs to " + candidate.packageName
+                        + ", but this app is " + expectedPackage + ". Android cannot install it as an update.";
+            }
+
+            PackageInfo installed = manager.getPackageInfo(expectedPackage, flags);
+            long candidateCode = getPackageVersionCode(candidate);
+            long installedCode = getPackageVersionCode(installed);
+            if (candidateCode <= installedCode) {
+                return "The downloaded APK is not newer than the installed app "
+                        + "(downloaded version code " + candidateCode
+                        + ", installed version code " + installedCode + ").";
+            }
+
+            Set<String> candidateSigners = signingCertificateSet(candidate);
+            Set<String> installedSigners = signingCertificateSet(installed);
+            if (candidateSigners.isEmpty() || installedSigners.isEmpty()) {
+                return "Android could not verify the APK signing certificate. The app was not changed.";
+            }
+            if (!candidateSigners.equals(installedSigners)) {
+                return "The downloaded APK is signed with a different certificate from the installed app. "
+                        + "Android will refuse an in-place update. Do not uninstall the current app, "
+                        + "because that can erase saved tracker data.";
+            }
+            return "OK";
+        } catch (Exception ex) {
+            return "Could not verify the downloaded APK: " + ex.getMessage();
+        } finally {
+            try { if (temp.exists()) temp.delete(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static long getPackageVersionCode(PackageInfo info) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) return info.getLongVersionCode();
+        return info.versionCode;
+    }
+
+    private static Set<String> signingCertificateSet(PackageInfo info) throws Exception {
+        Signature[] signatures = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+            signatures = info.signingInfo.getApkContentsSigners();
+        } else if (info.signatures != null) {
+            signatures = info.signatures;
+        }
+        Set<String> result = new HashSet<>();
+        if (signatures == null) return result;
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        for (Signature signature : signatures) {
+            digest.reset();
+            result.add(Base64.encodeToString(digest.digest(signature.toByteArray()), Base64.NO_WRAP));
+        }
+        return result;
     }
 
     /** Persist and display a release alert with explicit Ignore and Install actions. */

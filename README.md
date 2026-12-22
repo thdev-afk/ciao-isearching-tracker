@@ -1,4 +1,11 @@
-# Ciao iSearching Tracker — V1.12.0
+# Ciao iSearching Tracker — V1.12.1
+
+## V1.12.1 Android update installer reliability
+
+- Before opening Android's installer, validate that the downloaded APK is a real APK for the installed Ciao Tracker package, has a higher version code, and has the same signing certificate.
+- Use Android's package-install intent with a content-URI read grant. Check the per-app **Allow from this source** permission first and guide the user to the correct Android settings page when it is disabled.
+- Keep the downloaded installer URI saved while settings are open; after returning to Ciao Tracker, the app rechecks permission and continues the installation.
+- The CI build now compares the APK's actual signing certificate to the stable release keystore and checks package name/version metadata before publishing.
 
 ## V1.12.0 update notifications, feature ideas and service controls
 
@@ -42,11 +49,15 @@
 
 ## Updating without losing saved information
 
-Install new APKs over the existing app using Android's update prompt. Do not uninstall Ciao Tracker or use Android's Clear storage option; those actions delete the app's private data. The package name and signing key must remain the same for Android to accept an in-place update. The app continues using the same private database path and keeps a SQLite safety copy named `ciao_tracker.safety-backup.db` beside the live database before startup initialization. The safety copy is for recovery and is not a substitute for exporting important information to another device.
+Install new APKs over the existing app using Android's update prompt. Do not uninstall Ciao Tracker or use Android's Clear storage option; those actions delete the app's private data. The package name and signing key must remain the same for Android to accept an in-place update. Before installation, the app checks that the downloaded APK belongs to the installed package, has a higher Android version code and matches the installed signing certificate. The app continues using the same private database path and keeps a SQLite safety copy named `ciao_tracker.safety-backup.db` beside the live database before startup initialization.
 
-## Updating without losing saved information
+### Android says it cannot install the update
 
-Install new APKs over the existing app using Android's update prompt. Do not uninstall Ciao Tracker or use Android's Clear storage option; those actions delete the app's private data. The package name and signing key must remain the same for Android to accept an in-place update. The app continues using the same private database path and keeps a SQLite safety copy named `ciao_tracker.safety-backup.db` beside the live database before startup initialization. The safety copy is for recovery and is not a substitute for exporting important information to another device.
+1. Open Android Settings for **Ciao Tracker → Install unknown apps** and enable **Allow from this source**. The app now checks this permission and can take you to the correct settings page.
+2. Return to Ciao Tracker. It will retry the saved download automatically after the setting is enabled.
+3. If the app reports a package, version-code or signing-certificate mismatch, do not uninstall the existing app. That diagnostic means Android cannot treat that APK as an in-place update. Keep the existing app and its saved tracker data until the mismatch is resolved.
+
+The official GitHub release pipeline now verifies the APK certificate against its stable keystore and checks its package name/version before publishing. The SQLite safety copy is for recovery and is not a substitute for exporting important information to another device.
 
 ## V1.9.1 Android update download fix
 
