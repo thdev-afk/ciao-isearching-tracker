@@ -43,6 +43,7 @@ from ciao_tracker.button_events import (
     classify_button_notification, is_battery_notification,
     button_mapping_description,
 )
+from ciao_tracker.map_navigation import clamp_zoom, fit_map_view
 
 try:
     from kivy_garden.mapview import MapView, MapMarker
@@ -55,19 +56,20 @@ except Exception:
 if MAPVIEW_AVAILABLE:
     class LabeledMapMarker(MapMarker):
         """Map pin with a persistent tracker-name chip."""
-        def __init__(self, *, lat, lon, label_text, label_offset=(0, 0), **kwargs):
+        def __init__(self, *, lat, lon, label_text, label_offset=(0, 0),
+                     label_color=None, label_background=None, **kwargs):
             super().__init__(lat=lat, lon=lon, **kwargs)
             self.label_offset = label_offset
             self.name_label = Label(
                 text=str(label_text or "Tracker"),
                 size_hint=(None, None), size=(dp(136), dp(25)),
-                color=TEXT, bold=True, font_size=sp(9),
+                color=label_color or TEXT, bold=True, font_size=sp(9),
                 halign="left", valign="middle",
                 shorten=True, shorten_from="right",
                 text_size=(dp(124), dp(23)), padding=(dp(7), dp(2)),
             )
             with self.name_label.canvas.before:
-                Color(*PANEL_ALT)
+                Color(*(label_background or PANEL_ALT))
                 self._name_bg = RoundedRectangle(
                     pos=self.name_label.pos, size=self.name_label.size,
                     radius=[dp(7)],
@@ -299,6 +301,11 @@ class CiaoTrackerApp(App):
         self.map_widget = None
         self._map_markers_by_address: dict[str, object] = {}
         self._map_marker_offsets: dict[str, tuple[float, float]] = {}
+        self._map_locations_by_address: dict[str, dict] = {}
+        self._phone_map_marker = None
+        self._map_focus_mode = "phone"
+        self._map_min_zoom = 0
+        self._map_max_zoom = 19
         self._last_sighting_time: dict[str, float] = {}
         self._status = "Ready"
         self._update_check_running = False
@@ -519,6 +526,8 @@ class CiaoTrackerApp(App):
         self.current_tab = tab
         self.content.clear_widgets()
         self.map_widget = None
+        self._phone_map_marker = None
+        self._map_locations_by_address = {}
         self.camera_widget = None
         for name, btn in self.nav_buttons.items():
             btn._base = btn._tone_colors["primary" if name == tab else "quiet"]
@@ -1165,9 +1174,12 @@ class CiaoTrackerApp(App):
         self.show_tab("Camera")
 
     def _set_map_marker(self, address, latitude, longitude, label_text):
-        """Replace a tracker's old pin with its labeled latest location."""
+        """Replace a tracker's old pin with its labeled latest phone-based sighting."""
         if not MAPVIEW_AVAILABLE or self.map_widget is None:
             return
+        self._map_locations_by_address[address] = {
+            "latitude": float(latitude), "longitude": float(longitude),
+        }
         previous = self._map_markers_by_address.pop(address, None)
         if previous is not None:
             try:
@@ -1176,8 +1188,7 @@ class CiaoTrackerApp(App):
                 pass
         if address not in self._map_marker_offsets:
             index = len(self._map_marker_offsets)
-            # Small visual offsets distinguish labels for tags recorded at
-            # the same phone location without moving the actual map pin.
+            # Separate labels for tags whose last sightings share a phone location.
             self._map_marker_offsets[address] = (
                 dp((index % 3) * 14),
                 dp((index // 3 % 6) * 18),
@@ -1190,35 +1201,132 @@ class CiaoTrackerApp(App):
         self.map_widget.add_marker(marker)
         self._map_markers_by_address[address] = marker
 
+    def _set_phone_map_marker(self, location):
+        """Show the phone's own last GPS fix separately from tracker sighting pins."""
+        if not MAPVIEW_AVAILABLE or self.map_widget is None or not location:
+            return
+        try:
+            latitude = float(location.get("latitude"))
+            longitude = float(location.get("longitude"))
+            if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+                return
+        except (TypeError, ValueError, OverflowError):
+            return
+        try:
+            is_current = location_age_seconds(location) <= 300
+        except Exception:
+            is_current = False
+        label = "THIS PHONE" if is_current else "LAST KNOWN PHONE"
+        marker = self._phone_map_marker
+        if marker is None:
+            marker = LabeledMapMarker(
+                lat=latitude, lon=longitude,
+                label_text=label,
+                label_offset=(dp(3), dp(28)),
+                label_color=GREEN,
+                label_background=(0.055, 0.20, 0.15, 1),
+            )
+            self.map_widget.add_marker(marker)
+            self._phone_map_marker = marker
+        else:
+            marker.lat = latitude
+            marker.lon = longitude
+            marker.name_label.text = label
+
+    def _map_zoom_step(self, delta):
+        if self.map_widget is None:
+            return
+        self.map_widget.zoom = clamp_zoom(
+            self.map_widget.zoom, delta,
+            getattr(self, "_map_min_zoom", 0),
+            getattr(self, "_map_max_zoom", 19),
+        )
+
+    def _focus_tracker_location(self, address, *_):
+        if self.map_widget is None:
+            return
+        location = self._map_locations_by_address.get(address)
+        if not location:
+            self._popup("Location unavailable", "This tracker has no saved GPS sighting yet.")
+            return
+        self._map_focus_mode = str(address)
+        self.map_widget.zoom = clamp_zoom(
+            max(int(self.map_widget.zoom), 15), 0,
+            self._map_min_zoom, self._map_max_zoom,
+        )
+        self.map_widget.center_on(location["latitude"], location["longitude"])
+
+    def _focus_map_on_phone(self, *_):
+        location = self.last_location
+        if not location:
+            self._popup("Phone location unavailable", "Start GPS in Settings to get the phone's current location.")
+            return
+        self._map_focus_mode = "phone"
+        self.map_widget.zoom = clamp_zoom(
+            max(int(self.map_widget.zoom), 15), 0,
+            self._map_min_zoom, self._map_max_zoom,
+        )
+        self.map_widget.center_on(location["latitude"], location["longitude"])
+
+    def _fit_map_to_all_locations(self, *_):
+        if self.map_widget is None:
+            return
+        points = list(self._map_locations_by_address.values())
+        if self.last_location:
+            points.append(self.last_location)
+        view = fit_map_view(points, self._map_min_zoom, self._map_max_zoom)
+        if not view:
+            self._popup("No map locations", "Connect a tracker and allow phone GPS to create a map location.")
+            return
+        self._map_focus_mode = "all"
+        self.map_widget.zoom = view["zoom"]
+        self.map_widget.center_on(view["latitude"], view["longitude"])
+
     def _build_map(self):
-        layout = self._page("Location map", "A sighting uses your phone's location when it detects a tracker.")
+        layout = self._page(
+            "Location map",
+            "Tracker pins show where your phone detected each tag. The green pin marks this phone's GPS location.",
+        )
         trackers = self.db.trackers()
         latest_locations = self.db.latest_sightings_by_tracker()
         locations_by_address = {
             row["address"]: row for row in latest_locations
             if row.get("latitude") is not None and row.get("longitude") is not None
         }
-        info = Panel(orientation="vertical", size_hint_y=None, height=dp(112), fill=PANEL_ALT)
+
+        info = Panel(orientation="vertical", size_hint_y=None, height=dp(90), fill=PANEL_ALT)
         info.add_widget(ui_label(
             f"{len(locations_by_address)} OF {len(trackers)} TRACKERS HAVE MAP PINS",
             size=sp(12), bold=True, height=dp(24),
         ))
         info.add_widget(ui_label(
-            "Each saved tracker gets its own labeled pin at its newest usable phone-based sighting. Nearby pins remain individually listed below; History keeps every sighting.",
-            size=sp(10), color=MUTED, height=dp(48),
+            "Tap a tracker name below to jump to its latest sighting. Use − / + to zoom or ALL PINS to fit the locations.",
+            size=sp(10), color=MUTED, height=dp(42),
         ))
         layout.add_widget(info)
+
         self.map_widget = None
         self._map_markers_by_address = {}
         self._map_marker_offsets = {}
+        self._map_locations_by_address = {}
+        self._phone_map_marker = None
+        self._map_focus_mode = "phone" if self.last_location else "all"
+
         if MAPVIEW_AVAILABLE:
             lat = (self.last_location or {}).get("latitude", 43.5978)
             lon = (self.last_location or {}).get("longitude", -84.7675)
             try:
                 self.map_widget = MapView(
-                    zoom=13, lat=lat, lon=lon,
+                    zoom=12, lat=lat, lon=lon,
+                    double_tap_zoom=True,
                     size_hint_y=None, height=dp(390),
                 )
+                try:
+                    self._map_min_zoom = int(self.map_widget.map_source.get_min_zoom())
+                    self._map_max_zoom = int(self.map_widget.map_source.get_max_zoom())
+                except Exception:
+                    self._map_min_zoom, self._map_max_zoom = 0, 19
+
                 for sighting in latest_locations:
                     latitude = sighting.get("latitude")
                     longitude = sighting.get("longitude")
@@ -1228,11 +1336,34 @@ class CiaoTrackerApp(App):
                         sighting["address"], latitude, longitude,
                         sighting.get("tracker_name") or "Tracker",
                     )
+                self._set_phone_map_marker(self.last_location)
+
+                map_controls = GridLayout(
+                    cols=4, size_hint_y=None, height=dp(42), spacing=dp(5),
+                )
+                map_controls.add_widget(RoundedButton(
+                    "ZOOM −", lambda *_: self._map_zoom_step(-1),
+                    tone="secondary", height=dp(40), font_size=sp(9),
+                ))
+                map_controls.add_widget(RoundedButton(
+                    "ZOOM +", lambda *_: self._map_zoom_step(1),
+                    tone="secondary", height=dp(40), font_size=sp(9),
+                ))
+                map_controls.add_widget(RoundedButton(
+                    "MY PHONE", self._focus_map_on_phone,
+                    tone="success", height=dp(40), font_size=sp(9),
+                ))
+                map_controls.add_widget(RoundedButton(
+                    "ALL PINS", self._fit_map_to_all_locations,
+                    tone="primary", height=dp(40), font_size=sp(9),
+                ))
+                layout.add_widget(map_controls)
                 layout.add_widget(self.map_widget)
             except Exception as exc:
                 self.map_widget = None
                 self._map_markers_by_address = {}
-                self._map_marker_offsets = {}
+                self._map_locations_by_address = {}
+                self._phone_map_marker = None
                 layout.add_widget(ui_label(
                     f"Map could not initialize: {exc}",
                     color=ORANGE, height=dp(55),
@@ -1245,37 +1376,39 @@ class CiaoTrackerApp(App):
 
         self._section(
             layout, "TRACKER LOCATIONS",
-            "A separate row is kept for every saved tracker, even if it has no GPS sighting yet.",
+            "Tap any saved tracker name to center the map on its newest usable phone-based sighting.",
         )
         for tracker in trackers:
             sighting = locations_by_address.get(tracker["address"])
             row = BoxLayout(
                 orientation="horizontal", size_hint_y=None,
-                height=dp(48), spacing=dp(6),
+                height=dp(55), spacing=dp(6),
             )
             details = BoxLayout(orientation="vertical", spacing=dp(1))
-            details.add_widget(ui_label(
-                tracker["name"], size=sp(11), bold=True, height=dp(22),
+            details.add_widget(RoundedButton(
+                tracker["name"],
+                partial(self._focus_tracker_location, tracker["address"]),
+                tone="secondary", height=dp(28), font_size=sp(10),
+                disabled=not bool(sighting),
             ))
             location_text = (
                 f"{sighting['latitude']:.5f}, {sighting['longitude']:.5f}"
                 if sighting else "No usable phone GPS sighting yet"
             )
             details.add_widget(ui_label(
-                location_text, size=sp(9), color=MUTED, height=dp(18),
+                location_text, size=sp(9), color=MUTED, height=dp(19),
             ))
             status = "PIN ON MAP" if sighting else "WAITING FOR GPS"
             row.add_widget(details)
             row.add_widget(ui_label(
                 status, size=sp(8), color=GREEN if sighting else ORANGE,
-                height=dp(40), width=dp(92), size_hint_x=None,
+                height=dp(48), width=dp(92), size_hint_x=None,
                 halign="right",
             ))
             layout.add_widget(row)
 
-        location = self.last_location
         self.map_location_label = ui_label(
-            self._location_summary(location), size=sp(10),
+            self._location_summary(self.last_location), size=sp(10),
             color=MUTED, height=dp(44),
         )
         layout.add_widget(self.map_location_label)
@@ -2232,9 +2365,13 @@ class CiaoTrackerApp(App):
             self.map_location_label.text = self._location_summary(self.last_location)
         if self.map_widget is not None:
             try:
-                self.map_widget.center_on(data["latitude"], data["longitude"])
+                self._set_phone_map_marker(self.last_location)
+                # Keep the phone marker live without pulling the map away from
+                # a tracker that the user explicitly selected below the map.
+                if getattr(self, "_map_focus_mode", "phone") == "phone":
+                    self.map_widget.center_on(data["latitude"], data["longitude"])
             except Exception:
-                pass
+                logging.exception("Could not update the phone marker on the map")
 
     def _gps_update_from_thread(self, data):
         Clock.schedule_once(lambda _dt: self._apply_location(data), 0)
