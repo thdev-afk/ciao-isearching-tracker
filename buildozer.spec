@@ -6,7 +6,7 @@ source.dir = .
 source.include_exts = py,kv,png,jpg,jpeg,atlas,md,txt,wav
 android.add_src = android_src
 # The CI workflow inserts TrackerForegroundService into the SDL2 manifest template.
-version = 1.12.1
+version = 1.12.2
 # Cloud Android builds use the python-for-android develop branch.
 # Keep python3 and hostpython3 on the same version.
 p4a.branch = develop
@@ -16,7 +16,7 @@ fullscreen = 1
 android.window_softinput_mode = adjustResize
 
 # Android permissions used by the current V1 features.
-android.permissions = INTERNET,BLUETOOTH,BLUETOOTH_ADMIN,BLUETOOTH_SCAN,BLUETOOTH_CONNECT,ACCESS_FINE_LOCATION,ACCESS_COARSE_LOCATION,CAMERA,POST_NOTIFICATIONS,VIBRATE,FOREGROUND_SERVICE,FOREGROUND_SERVICE_CONNECTED_DEVICE,REQUEST_INSTALL_PACKAGES
+android.permissions = INTERNET,BLUETOOTH,BLUETOOTH_ADMIN,BLUETOOTH_SCAN,BLUETOOTH_CONNECT,ACCESS_FINE_LOCATION,ACCESS_COARSE_LOCATION,CAMERA,POST_NOTIFICATIONS,VIBRATE,FOREGROUND_SERVICE,FOREGROUND_SERVICE_CONNECTED_DEVICE,REQUEST_INSTALL_PACKAGES,MODIFY_AUDIO_SETTINGS
 android.api = 36
 android.minapi = 26
 android.ndk = 28c
