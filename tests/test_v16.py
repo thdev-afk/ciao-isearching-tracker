@@ -135,6 +135,25 @@ class PhoneBuildRegressionTests(unittest.TestCase):
         self.assertIn("if self.is_android:\n                # The native foreground service already starts", source)
 
 
+
+
+class MapAndFindPhoneRegressionTests(unittest.TestCase):
+    def test_map_page_has_explicit_zoom_phone_and_tracker_navigation(self):
+        source = (ROOT / "main.py").read_text(encoding="utf-8")
+        self.assertIn('"ZOOM −"', source)
+        self.assertIn('"ZOOM +"', source)
+        self.assertIn('"MY PHONE"', source)
+        self.assertIn('"ALL PINS"', source)
+        self.assertIn('self._focus_tracker_location, tracker["address"]', source)
+        self.assertIn('self._set_phone_map_marker(self.last_location)', source)
+
+    def test_find_phone_temporarily_raises_and_restores_alarm_volume(self):
+        service = (ROOT / "android_src/com/ciaotracker/ble/TrackerForegroundService.java").read_text(encoding="utf-8")
+        self.assertIn("AudioManager.STREAM_ALARM", service)
+        self.assertIn("raiseAlarmStreamVolume();", service)
+        self.assertIn("restoreAlarmStreamVolume();", service)
+        self.assertIn("restoreInterruptedAlarmVolume(preferences);", service)
+
 class ButtonMappingRegressionTests(unittest.TestCase):
     def test_2a19_is_not_described_as_double_press(self):
         root = ROOT
