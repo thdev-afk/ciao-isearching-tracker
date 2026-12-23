@@ -1,4 +1,10 @@
-# Ciao iSearching Tracker — V1.12.1
+# Ciao iSearching Tracker — V1.12.2
+
+## V1.12.2 map navigation and Find My Phone audio
+
+- Map zoom has visible zoom-out and zoom-in controls, plus actions to center on this phone or fit all saved locations.
+- A separate green phone marker shows the phone's current or last-known GPS position. Selecting a tracker name below the map centers on that tracker's latest sighting.
+- Find My Phone temporarily raises the Android alarm stream to the device's maximum and restores the previous level when the alert is stopped. The alert continues looping until cancelled.
 
 ## V1.12.1 Android update installer reliability
 
