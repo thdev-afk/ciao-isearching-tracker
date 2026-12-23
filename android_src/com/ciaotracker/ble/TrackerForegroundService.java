@@ -10,6 +10,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.media.AudioAttributes;
+import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.media.RingtoneManager;
 import android.net.Uri;
@@ -71,6 +72,8 @@ public final class TrackerForegroundService extends Service {
     private static final String KEY_BATTERY_POLL_MINUTES = "battery_poll_minutes";
     private static final String KEY_IGNORED_UPDATE = "ignored_update_version";
     private static final String KEY_AUTO_UPDATE_CHECKS = "auto_update_checks";
+    private static final String KEY_FIND_PREVIOUS_ALARM_VOLUME = "find_previous_alarm_volume";
+    private static final String KEY_FIND_FORCED_ALARM_VOLUME = "find_forced_alarm_volume";
     private static final long CONNECT_TIMEOUT_MS = 25000L;
     private static final long MAX_RECONNECT_DELAY_MS = 120000L;
 
@@ -396,6 +399,7 @@ public final class TrackerForegroundService extends Service {
         createNotificationChannels();
         vibrator = (Vibrator) getSystemService(VIBRATOR_SERVICE);
         SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        restoreInterruptedAlarmVolume(preferences);
         Set<String> saved = preferences.getStringSet(KEY_DESIRED, new HashSet<String>());
         if (saved != null) desiredAddresses.addAll(saved);
         for (Map.Entry<String, ?> entry : preferences.getAll().entrySet()) {
@@ -1057,10 +1061,86 @@ public final class TrackerForegroundService extends Service {
         return Build.VERSION.SDK_INT >= Build.VERSION_CODES.M ? PendingIntent.FLAG_IMMUTABLE : 0;
     }
 
+    private void raiseAlarmStreamVolume() {
+        try {
+            AudioManager manager = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (manager == null || manager.isVolumeFixed()) return;
+            int maximum = manager.getStreamMaxVolume(AudioManager.STREAM_ALARM);
+            int current = manager.getStreamVolume(AudioManager.STREAM_ALARM);
+            if (maximum <= 0 || current == maximum) return;
+
+            // Persist before changing the setting so a forced service restart
+            // can restore the user's level on the next start.
+            boolean saved = getSharedPreferences(PREFS, MODE_PRIVATE).edit()
+                    .putInt(KEY_FIND_PREVIOUS_ALARM_VOLUME, current)
+                    .putInt(KEY_FIND_FORCED_ALARM_VOLUME, maximum)
+                    .commit();
+            if (!saved) {
+                throw new IllegalStateException("Could not save the previous alarm volume.");
+            }
+            manager.setStreamVolume(AudioManager.STREAM_ALARM, maximum, 0);
+        } catch (SecurityException ex) {
+            JSONObject e = event("error");
+            put(e, "message", "Android did not allow Find My Phone to raise alarm volume: " + ex.getMessage());
+            enqueueEvent(e);
+        } catch (Exception ex) {
+            JSONObject e = event("error");
+            put(e, "message", "Could not raise Find My Phone alarm volume: " + ex.getMessage());
+            enqueueEvent(e);
+        }
+    }
+
+    private void restoreAlarmStreamVolume() {
+        SharedPreferences preferences = getSharedPreferences(PREFS, MODE_PRIVATE);
+        int previous = preferences.getInt(KEY_FIND_PREVIOUS_ALARM_VOLUME, -1);
+        int forced = preferences.getInt(KEY_FIND_FORCED_ALARM_VOLUME, -1);
+        try {
+            AudioManager manager = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (manager != null && !manager.isVolumeFixed() && previous >= 0 && forced >= 0) {
+                int current = manager.getStreamVolume(AudioManager.STREAM_ALARM);
+                // Respect any manual volume change made while the alert was active.
+                if (current == forced && current != previous) {
+                    manager.setStreamVolume(AudioManager.STREAM_ALARM, previous, 0);
+                }
+            }
+        } catch (Exception ex) {
+            JSONObject e = event("error");
+            put(e, "message", "Could not restore the previous alarm volume: " + ex.getMessage());
+            enqueueEvent(e);
+        } finally {
+            preferences.edit()
+                    .remove(KEY_FIND_PREVIOUS_ALARM_VOLUME)
+                    .remove(KEY_FIND_FORCED_ALARM_VOLUME)
+                    .apply();
+        }
+    }
+
+    private void restoreInterruptedAlarmVolume(SharedPreferences preferences) {
+        int previous = preferences.getInt(KEY_FIND_PREVIOUS_ALARM_VOLUME, -1);
+        int forced = preferences.getInt(KEY_FIND_FORCED_ALARM_VOLUME, -1);
+        try {
+            AudioManager manager = (AudioManager) getSystemService(AUDIO_SERVICE);
+            if (manager != null && !manager.isVolumeFixed() && previous >= 0 && forced >= 0
+                    && manager.getStreamVolume(AudioManager.STREAM_ALARM) == forced
+                    && forced != previous) {
+                manager.setStreamVolume(AudioManager.STREAM_ALARM, previous, 0);
+            }
+        } catch (Exception ignored) {
+            // Android may restrict volume restoration under the current audio policy.
+        } finally {
+            preferences.edit()
+                    .remove(KEY_FIND_PREVIOUS_ALARM_VOLUME)
+                    .remove(KEY_FIND_FORCED_ALARM_VOLUME)
+                    .apply();
+        }
+    }
+
     private void startPhoneAlarm(String address) {
         if (phoneAlarmActive) return;
         phoneAlarmActive = true;
         phoneAlarmAddress = address;
+        // Use the alarm stream only; media and ringtone volumes are untouched.
+        raiseAlarmStreamVolume();
         try {
             Uri alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM);
             if (alarmUri == null) alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
@@ -1122,6 +1202,7 @@ public final class TrackerForegroundService extends Service {
             alarmPlayer = null;
         }
         try { if (vibrator != null) vibrator.cancel(); } catch (Exception ignored) { }
+        restoreAlarmStreamVolume();
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         if (manager != null) manager.cancel(NOTIFICATION_ALARM);
         if (emit && wasActive) enqueueEvent(event("find_phone_stopped"));
